@@ -24,7 +24,8 @@ python3 experiment.py 10               # 跑对照实验
 ```
 
 **换模型（模块 10，进行中）。** 支持的模型和单价写在 `providers.py`，都走 OpenAI 兼容接口。
-在 env 文件里按需添加 `ZHIPU_API_KEY` / `DASHSCOPE_API_KEY` / `MINIMAX_API_KEY`，没用到的厂商不需要配：
+主实验用两家厂商 × 强弱两档共 4 个模型（`providers.MAIN`），GLM-4.7-Flash 作免费备选。
+在 env 文件里按需添加 `DASHSCOPE_API_KEY` / `ZHIPU_API_KEY`，没用到的厂商不需要配：
 
 ```bash
 AGENT_MODEL=qwen-flash python3 agent.py          # 用指定模型跑一次

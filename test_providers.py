@@ -140,13 +140,15 @@ class CallModelProviderTests(LedgerIsolation):
         self.assertAlmostEqual(A.spent_cny(), 0.03)
 
     def test_missing_key_names_the_variable(self):
-        with mock.patch.object(A, "PROVIDER", P.get("minimax-m3.1-flash")), \
-             mock.patch.object(A, "KEY_PATH", os.path.join(self.tmp.name, "env")):
+        # 用一个不在假 key 里的厂商；同时禁掉网络，万一读到了 key 也不会真的发请求
+        with mock.patch.object(A, "PROVIDER", P.get("glm-4.7-flash")), \
+             mock.patch.object(A, "KEY_PATH", os.path.join(self.tmp.name, "env")), \
+             mock.patch.object(A.requests, "post", side_effect=AssertionError("不该发请求")):
             with open(A.KEY_PATH, "w") as f:
                 f.write("DEEPSEEK_API_KEY=x\n")
             with self.assertRaises(RuntimeError) as ctx:
                 A.call_model([])
-        self.assertIn("MINIMAX_API_KEY", str(ctx.exception))
+        self.assertIn("ZHIPU_API_KEY", str(ctx.exception))
 
 
 class BudgetTests(LedgerIsolation):

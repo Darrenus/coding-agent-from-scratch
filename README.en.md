@@ -26,8 +26,9 @@ python3 experiment.py 10               # run a controlled experiment
 ```
 
 **Switching models (module 10, in progress).** Supported models and their prices live in `providers.py`;
-all of them use the OpenAI-compatible API. Add `ZHIPU_API_KEY` / `DASHSCOPE_API_KEY` / `MINIMAX_API_KEY`
-to the env file only for the providers you use:
+all of them use the OpenAI-compatible API. The main experiment is 2 providers × 2 strength tiers = 4 models
+(`providers.MAIN`), with GLM-4.7-Flash as a free backup. Add `DASHSCOPE_API_KEY` / `ZHIPU_API_KEY` to the env file
+only for the providers you use:
 
 ```bash
 AGENT_MODEL=qwen-flash python3 agent.py          # run once with a given model
