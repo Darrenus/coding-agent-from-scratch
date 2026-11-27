@@ -96,8 +96,8 @@ class PricingTests(unittest.TestCase):
 
     def test_cache_hits_are_cheaper(self):
         qw = P.get("qwen-flash")
-        self.assertAlmostEqual(P.cost_cny(qw, 1_000_000, 1_000_000, 0), 0.03)
-        self.assertAlmostEqual(P.cost_cny(qw, 1_000_000, 0, 0), 0.15)
+        self.assertAlmostEqual(P.cost_cny(qw, 1_000_000, 1_000_000, 0), 0.01 * P.USD_CNY)
+        self.assertAlmostEqual(P.cost_cny(qw, 1_000_000, 0, 0), 0.05 * P.USD_CNY)
 
     def test_unreported_cache_is_billed_as_all_miss(self):
         qw = P.get("qwen-flash")
@@ -124,7 +124,7 @@ class CallModelProviderTests(LedgerIsolation):
              mock.patch.object(A.requests, "post", return_value=ok({"prompt_tokens": 10})) as post:
             A.call_model([])
         self.assertEqual(post.call_args.args[0],
-                         "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions")
+                         "https://dashscope-intl.aliyuncs.com/compatible-mode/v1/chat/completions")
         self.assertEqual(post.call_args.kwargs["headers"]["Authorization"], "Bearer k-qw")
         self.assertEqual(post.call_args.kwargs["json"]["model"], "qwen-flash")
 
@@ -135,9 +135,9 @@ class CallModelProviderTests(LedgerIsolation):
              mock.patch.object(A.requests, "post", return_value=ok(usage)):
             _, u = A.call_model([])
         self.assertEqual((u["prompt"], u["cached"]), (1_000_000, 1_000_000))
-        self.assertAlmostEqual(u["cny"], 0.03)
+        self.assertAlmostEqual(u["cny"], 0.01 * P.USD_CNY)
         self.assertEqual(len(self.ledger()), 1)
-        self.assertAlmostEqual(A.spent_cny(), 0.03)
+        self.assertAlmostEqual(A.spent_cny(), 0.01 * P.USD_CNY)
 
     def test_missing_key_names_the_variable(self):
         # 用一个不在假 key 里的厂商；同时禁掉网络，万一读到了 key 也不会真的发请求
@@ -176,7 +176,7 @@ class BudgetTests(LedgerIsolation):
              mock.patch.object(A.requests, "post", return_value=ok({"prompt_tokens": 1_000_000})):
             A.call_model([])
         A._spent = None
-        self.assertAlmostEqual(A.spent_cny(), 0.15)
+        self.assertAlmostEqual(A.spent_cny(), 0.05 * P.USD_CNY)
 
     def test_budget_exceeded_is_a_model_call_error(self):
         self.assertTrue(issubclass(A.BudgetExceeded, A.ModelCallError))

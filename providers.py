@@ -6,7 +6,8 @@
 1. 缓存命中的字段名各家不同。读错了，「未缓存输入」和花费都会算错。
 2. 单价和计价规则不同（DeepSeek 分高峰/非高峰）。
 
-单价来自各家官方价格页，2026-11-27 读取，单位统一为 元 / 百万 token。
+单价来自各家官方价格页（DeepSeek 2026-11-27、通义新加坡 2026-11-28 读取），
+单位统一为 元 / 百万 token。免费额度不计入——账本记的是「如果付费要花多少」，宁可高估。
 """
 from datetime import datetime, timezone
 from typing import NamedTuple, Optional, Tuple
@@ -36,7 +37,9 @@ def _usd(miss, hit, out):
 
 _DEEPSEEK = "https://api.deepseek.com/v1"
 _ZHIPU = "https://open.bigmodel.cn/api/paas/v4"
-_DASHSCOPE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+# 阿里云国际站（alibabacloud.com）的新加坡地域。key 按地域发放、不能混用：
+# 国际站的 key 只能打新加坡地址，打北京地址（dashscope.aliyuncs.com）会报 key 无效。
+_DASHSCOPE = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 
 # 主实验是 2×2：两家厂商 × 强弱两档。
 # 同一家内比较看「模型强弱」的影响，同一档跨家比较看「厂商」的影响，两个因素才分得开。
@@ -46,11 +49,12 @@ PROVIDERS = {p.name: p for p in [
              _usd(0.30, 0.006, 1.20), off_peak=_usd(0.15, 0.003, 0.60), verified=True),
     Provider("deepseek-v4-pro", _DEEPSEEK, "deepseek-v4-pro", "DEEPSEEK_API_KEY",
              _usd(1.32, 0.044, 3.96), off_peak=_usd(0.66, 0.022, 1.98), verified=True),
-    # 通义（阿里云百炼，北京地域）
+    # 通义（Model Studio 新加坡地域，美元标价，≤256K 档；隐式缓存命中按输入价 20% 计）
     Provider("qwen-flash", _DASHSCOPE, "qwen-flash", "DASHSCOPE_API_KEY",
-             Price(0.15, 0.03, 1.5)),
+             _usd(0.05, 0.01, 0.40)),
+    # 价格页标了限时 8 折，这里按原价记——宁可高估
     Provider("qwen3.7-plus", _DASHSCOPE, "qwen3.7-plus", "DASHSCOPE_API_KEY",
-             Price(2.0, 0.4, 8.0)),
+             _usd(0.40, 0.08, 1.60)),
     # 备选，不进主实验：免费。2×2 里出现「弱模型上翻转」时，用它再验证一家
     Provider("glm-4.7-flash", _ZHIPU, "glm-4.7-flash", "ZHIPU_API_KEY",
              Price(0, 0, 0)),
