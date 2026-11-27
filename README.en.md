@@ -5,9 +5,9 @@
 A terminal coding agent written from scratch, with no agent framework. Every line
 is hand-written, and every design decision has to come with a reason.
 
-~1,140 lines of core code plus ~520 lines of experiments and evaluation. Seven tools
+~1,350 lines of core code plus ~600 lines of experiments and evaluation. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-60 tests.
+92 tests.
 
 > Modules 0–9 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
@@ -20,10 +20,22 @@ mkdir -p ~/.config/agent-from-scratch
 echo "DEEPSEEK_API_KEY=sk-..." > ~/.config/agent-from-scratch/env
 chmod 600 ~/.config/agent-from-scratch/env
 
-python3 -m unittest test_tools -v     # no model calls, no cost
+python3 -m unittest test_tools test_providers -v   # no model calls, no cost
 python3 agent.py                       # run one task
 python3 experiment.py 10               # run a controlled experiment
 ```
+
+**Switching models (module 10, in progress).** Supported models and their prices live in `providers.py`;
+all of them use the OpenAI-compatible API. Add `ZHIPU_API_KEY` / `DASHSCOPE_API_KEY` / `MINIMAX_API_KEY`
+to the env file only for the providers you use:
+
+```bash
+AGENT_MODEL=qwen-flash python3 agent.py          # run once with a given model
+python3 evaluate.py pilot                        # one pilot run per model that has a key
+```
+
+Every call's cost is appended to `results/_ledger.jsonl` (not committed). Once the running total reaches
+`BUDGET_CNY` (¥200 by default), further calls are refused and results already collected are still saved.
 
 ## What was actually measured
 

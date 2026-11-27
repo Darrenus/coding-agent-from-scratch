@@ -125,8 +125,9 @@ def run_once(task, config, root, max_steps):
         if task.hidden_tests else None)
     started = time.time()
     try:
+        model = agent.PROVIDER.name           # 在还原配置之前记下，arm 可能换了模型
         out = agent.run_agent(task.prompt, max_steps=max_steps, verbose=False,
-                              approve=agent.always_approve, repo_map=True)
+                              approve=agent.always_approve)
     finally:
         _apply(old)
         agent.HIDDEN_TESTS = old_hidden
@@ -140,7 +141,7 @@ def run_once(task, config, root, max_steps):
         correct = any(k and k in answer for k in task.expect)
 
     return {
-        "task": task.id, "correct": bool(correct),
+        "task": task.id, "model": model, "correct": bool(correct),
         "finished": 1 if out["exit_reason"] == "finished" else 0,
         "steps": out["steps"], "prompt": out["prompt"], "cached": out["cached"],
         "completion": out["completion"],
@@ -152,11 +153,14 @@ def run_once(task, config, root, max_steps):
         "sub_prompt": out.get("sub_prompt", 0),
         "sub_completion": out.get("sub_completion", 0),
         "total_prompt": out["prompt"] + out.get("sub_prompt", 0),
+        "cny": out.get("cny", 0.0) + out.get("sub_cny", 0.0),
+        # >0 表示有几步厂商没报告缓存，这时 uncached 是上限而不是实测值
+        "cache_unreported": out.get("cache_unreported", 0),
         "chars": sum(context.profile(out["messages"]).values()),
         "seconds": round(time.time() - started, 1),
         "tools": out["tools"], "exit_reason": out["exit_reason"], "answer": answer,
     }
-METRICS = ("finished", "steps", "chars", "prompt", "sub_prompt", "total_prompt", "uncached")
+METRICS = ("finished", "steps", "chars", "prompt", "sub_prompt", "total_prompt", "uncached", "cny")
 RATE_METRICS = {"finished"}
 def run_suite(arms, tasks, repeats=3, max_steps=15, root=".", tag="eval"):
     """arms: {名字: 配置 dict}。基线（第一个）会被自动复制成 A/A 对照组。"""
@@ -166,25 +170,33 @@ def run_suite(arms, tasks, repeats=3, max_steps=15, root=".", tag="eval"):
     arms[f"{baseline}#AA"] = dict(arms[baseline])      # ← A/A 自动加入
 
     rows = []
-    for _ in range(repeats):
-        for task in tasks:
-            order = list(arms.items())
-            random.shuffle(order)                      # 消掉顺序效应
-            for name, config in order:
-                row = run_once(task, config, root, max_steps)
-                row["arm"] = name
-                rows.append(row)
-                print(".", end="", flush=True)
+    try:
+        for _ in range(repeats):
+            for task in tasks:
+                order = list(arms.items())
+                random.shuffle(order)                      # 消掉顺序效应
+                for name, config in order:
+                    row = run_once(task, config, root, max_steps)
+                    row["arm"] = name
+                    rows.append(row)
+                    print(".", end="", flush=True)
+    except agent.BudgetExceeded as exc:
+        # 预算到了就停，但已经花钱跑出来的数据一条都不能丢
+        print(f"\n\n⚠ {exc}\n  已完成 {len(rows)} 次运行，先保存。")
     print("\n")
 
+    _save(rows, tag)
+    report(rows, baseline)
+    return rows
+
+
+def _save(rows, tag):
     os.makedirs(RESULTS, exist_ok=True)
     path = os.path.join(RESULTS, f"{tag}-{datetime.now():%Y%m%d-%H%M%S}.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(rows, f, ensure_ascii=False, indent=2)
     print(f"原始数据: {path}\n")
-
-    report(rows, baseline)
-    return rows
+    return path
 
 
 def _agg(rows, arm):
@@ -196,7 +208,14 @@ def _agg(rows, arm):
 
 
 def report(rows, baseline):
+    if not rows:
+        print("没有数据。")
+        return
     arms = sorted({r["arm"] for r in rows}, key=lambda a: (a.endswith("#AA"), a))
+    unreported = sum(1 for r in rows if r.get("cache_unreported"))
+    if unreported:
+        print(f"⚠ {unreported} 次运行里有厂商没报告缓存命中：这些运行的 uncached 是上限，"
+              f"cny 按全部未命中估算（偏高）。\n")
     agg = {a: _agg(rows, a) for a in arms}
     aa = f"{baseline}#AA"
 
@@ -239,3 +258,60 @@ def report(rows, baseline):
     print(f"{'正确率':<12}{base_rate:>11.0%}{floor_rate:>7.0%} " + "".join(f"{c:>14}" for c in cells))
 
     print("\n✓ = 效应超过底噪 1.5 倍；✗ = 与噪声无法区分")
+
+# ── 试跑：确认每个模型都能调通，并量出真实的单次成本 ─────────────────
+
+MINI_SWE_AGENT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                              "reference", "mini-swe-agent")
+
+
+def _has_key(provider):
+    try:
+        agent.load_key(provider.key_env)
+        return True
+    except (RuntimeError, OSError):
+        return False
+
+
+def pilot(models=None, max_steps=15):
+    """每个模型 × 一道只读题 + 一道修 bug 题，各跑一次，默认配置。
+
+    目的不是比较，而是在花大钱之前发现问题：模型名写错、工具调用格式不兼容、
+    缓存字段读不到、单次成本远超估算。没配 key 的模型跳过并说明。
+    """
+    import providers
+    names = models or list(providers.PROVIDERS)
+    tasks = [(TASKS[0], MINI_SWE_AGENT), (REPAIR_TASKS[0], ".")]
+    rows = []
+    for name in names:
+        provider = providers.get(name)
+        if not _has_key(provider):
+            print(f"{name:<20} 跳过：env 里没有 {provider.key_env}")
+            continue
+        for task, root in tasks:
+            try:
+                row = run_once(task, {"PROVIDER": provider}, root, max_steps)
+            except agent.BudgetExceeded:
+                raise
+            except Exception as exc:          # 试跑要的就是把各种不兼容暴露出来
+                row = {"task": task.id, "model": name, "error": f"{type(exc).__name__}: {exc}"[:300]}
+            rows.append(row)
+            if "error" in row:
+                print(f"{name:<20} {task.id:<14} ✗ {row['error'][:120]}")
+            else:
+                cache = "未报告" if row["cache_unreported"] else f"{row['cached'] / max(row['prompt'], 1):.0%}"
+                print(f"{name:<20} {task.id:<14} {'对' if row['correct'] else '错'}  "
+                      f"{row['steps']:>2} 步  输入 {row['prompt']:>7,}  缓存 {cache:>4}  "
+                      f"输出 {row['completion']:>6,}  ¥{row['cny']:.4f}  {row['exit_reason']}")
+    if rows:
+        _save(rows, "pilot")
+    print(f"账本累计花费：¥{agent.spent_cny():.2f} / 上限 ¥{agent.BUDGET_CNY:.0f}")
+    return rows
+
+
+if __name__ == "__main__":
+    import sys
+    if len(sys.argv) >= 2 and sys.argv[1] == "pilot":
+        pilot(sys.argv[2:] or None)
+    else:
+        print("用法：python3 evaluate.py pilot [模型名 ...]")

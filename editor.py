@@ -74,8 +74,15 @@ def shift_indent(text: str, delta: int) -> str:
     return "\n".join(out)
 
 
-def find_match(content: str, search: str) -> Tuple[Optional[Match], str]:
-    """在 content 里定位 search。返回 (匹配, 失败原因)。"""
+def find_match(content: str, search: str,
+               strategies=STRATEGY_NAMES) -> Tuple[Optional[Match], str]:
+    """在 content 里定位 search。返回 (匹配, 失败原因)。
+
+    strategies 决定启用哪几级（用于对照实验）；exact 永远启用。
+    """
+    unknown = set(strategies) - set(STRATEGY_NAMES)
+    if unknown:
+        raise ValueError(f"未知的匹配策略：{sorted(unknown)}")
     if not search:
         return None, "search 为空"
 
@@ -101,7 +108,7 @@ def find_match(content: str, search: str) -> Tuple[Optional[Match], str]:
 
     # ── 策略 2：忽略行尾空白 ──────────────────────────────
     norm_search = "\n".join(l.rstrip() for l in search_lines)
-    if norm_search.strip():
+    if "normalized" in strategies and norm_search.strip():
         norm_content, index_map = _normalize_with_map(content)
         hits = norm_content.count(norm_search)
         if hits == 1:
@@ -115,7 +122,8 @@ def find_match(content: str, search: str) -> Tuple[Optional[Match], str]:
     target_flat = _dedent([l.rstrip() for l in search_lines])
     search_indent = _common_indent(search_lines)
     found = [i for i in windows
-             if _dedent([l.rstrip() for l in content_lines[i:i + n]]) == target_flat]
+             if _dedent([l.rstrip() for l in content_lines[i:i + n]]) == target_flat] \
+        if "indent" in strategies else []
     if len(found) == 1:
         i = found[0]
         a, b = span(i)
@@ -125,6 +133,9 @@ def find_match(content: str, search: str) -> Tuple[Optional[Match], str]:
         return None, f"忽略缩进后仍匹配到 {len(found)} 处；请加上更多上下文"
 
     # ── 策略 4：模糊相似度 ────────────────────────────────
+    if "fuzzy" not in strategies:
+        return None, ("找不到匹配的内容。请先用 read_file 读出原文，"
+                      "把 old_str 逐字符照抄过来。")
     matcher = difflib.SequenceMatcher(autojunk=False)
     matcher.set_seq2(search)
     scored = []
@@ -157,9 +168,10 @@ def find_match(content: str, search: str) -> Tuple[Optional[Match], str]:
                  window_indent - _common_indent(search_lines)), ""
 
 
-def apply_edit(content: str, search: str, replace: str) -> Tuple[Optional[str], str]:
+def apply_edit(content: str, search: str, replace: str,
+               strategies=STRATEGY_NAMES) -> Tuple[Optional[str], str]:
     """返回 (新内容, 说明)。失败时新内容为 None，说明里是原因。"""
-    match, reason = find_match(content, search)
+    match, reason = find_match(content, search, strategies)
     if match is None:
         return None, reason
     new_text = shift_indent(replace, match.shift)

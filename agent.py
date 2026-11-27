@@ -8,10 +8,19 @@ import subprocess
 import editor
 import sys
 import time
+import providers
 
-API_URL = "https://api.deepseek.com/v1/chat/completions"
-MODEL = "deepseek-v4-flash"
 KEY_PATH = os.path.expanduser("~/.config/agent-from-scratch/env")
+PROVIDER = providers.get(os.environ.get("AGENT_MODEL", providers.DEFAULT))
+
+# 花费账本跨进程、跨天累计；预算是整个实验的总上限，不是单次运行的
+LEDGER_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results", "_ledger.jsonl")
+BUDGET_CNY = 200.0
+
+# ── 模块 10 要比较的 harness 开关 ──
+REPO_MAP = True              # 是否注入仓库地图
+EDIT_STRATEGIES = editor.STRATEGY_NAMES   # 编辑匹配启用哪几级（exact 永远启用）
+TOOL_DESC = "detailed"       # "detailed" 写清用途 / "short" 一句话
 
 MAIN_TOOLS = None      # None = 全部工具；设成集合可限制主 agent（用于消融）
 MAX_HITS = 200
@@ -27,7 +36,7 @@ MAX_DELEGATE_DEPTH = 1
 HIDDEN_TESTS = None      # 工作区之外的测试目录；None 表示没有隐藏测试
 
 _depth = 0
-_sub_usage = {"calls": 0, "steps": 0, "prompt": 0, "cached": 0, "completion": 0}
+_sub_usage = {"calls": 0, "steps": 0, "prompt": 0, "cached": 0, "completion": 0, "cny": 0.0}
 
 WORKSPACE = os.path.realpath(os.environ.get("AGENT_WORKSPACE", "."))
 assert os.path.isabs(WORKSPACE) and WORKSPACE != os.sep, f"WORKSPACE 不合法: {WORKSPACE!r}"
@@ -217,7 +226,7 @@ def edit_file(path, old_str, new_str):
     with open(target, encoding="utf-8") as f:
         content = f.read()
 
-    new_content, note = editor.apply_edit(content, old_str, new_str)
+    new_content, note = editor.apply_edit(content, old_str, new_str, strategies=EDIT_STRATEGIES)
     if new_content is None:
         return f"错误：{note}"
 
@@ -296,7 +305,7 @@ def delegate(question):
         _depth -= 1
 
     _sub_usage["calls"] += 1
-    for key in ("steps", "prompt", "cached", "completion"):
+    for key in ("steps", "prompt", "cached", "completion", "cny"):
         _sub_usage[key] += out[key]
 
     answer = out["answer"] or "(子 agent 没有给出结论)"
@@ -350,21 +359,26 @@ def run_tool(name, arguments_json):
 
 # ── 模型调用 ──────────────────────────────────────────────
 
-def load_key():
-    """从工作目录之外读 API key。"""
-    with open(KEY_PATH) as f:
-        for line in f:
-            if line.startswith("DEEPSEEK_API_KEY="):
-                return line.split("=", 1)[1].strip()
-    raise RuntimeError(f"在 {KEY_PATH} 里没找到 DEEPSEEK_API_KEY")
+_keys = {}
 
-
-API_KEY = load_key()
+def load_key(var):
+    """从工作目录之外读 API key。按需读取：没用到的厂商不需要配 key。"""
+    if var not in _keys:
+        with open(KEY_PATH) as f:
+            for line in f:
+                if line.startswith(f"{var}="):
+                    _keys[var] = line.split("=", 1)[1].strip()
+                    break
+            else:
+                raise RuntimeError(f"在 {KEY_PATH} 里没找到 {var}")
+    return _keys[var]
 
 
 MAX_RETRIES = 4                # 限流、服务端错误、超时最多重试几次
 RETRY_BASE_DELAY = 2.0         # 指数退避的起点（秒）：2、4、8、16
-# 欠费和限流可能共用 429，只能按错误文案区分
+# 欠费和限流可能共用同一个状态码，只能按错误文案区分。
+# 先认限流：阿里云的限流错误码叫 Throttling.RateQuota，里面也有 quota。
+RATE_LIMIT_MARKERS = ("throttl", "rate limit", "ratequota", "too many requests", "并发")
 BILLING_MARKERS = ("insufficient balance", "insufficient_balance", "quota", "arrear", "余额", "欠费")
 
 
@@ -372,8 +386,40 @@ class ModelCallError(RuntimeError):
     """模型调用失败，而且重试解决不了。"""
 
 
+class BudgetExceeded(ModelCallError):
+    """累计花费已到预算上限。"""
+
+
 def _is_billing_error(status, text):
-    return status == 402 or (status == 429 and any(m in text.lower() for m in BILLING_MARKERS))
+    if status == 402:
+        return True
+    low = text.lower()
+    if any(m in low for m in RATE_LIMIT_MARKERS):
+        return False
+    return status in (400, 403, 429) and any(m in low for m in BILLING_MARKERS)
+
+
+_spent = None      # 账本总额的内存缓存；None 表示还没读过
+
+def spent_cny():
+    """账本里累计花了多少钱。"""
+    global _spent
+    if _spent is None:
+        _spent = 0.0
+        if LEDGER_PATH and os.path.exists(LEDGER_PATH):
+            with open(LEDGER_PATH) as f:
+                _spent = sum(json.loads(line)["cny"] for line in f if line.strip())
+    return _spent
+
+
+def _record_spend(entry):
+    global _spent
+    spent_cny()
+    _spent += entry["cny"]
+    if LEDGER_PATH:
+        os.makedirs(os.path.dirname(LEDGER_PATH), exist_ok=True)
+        with open(LEDGER_PATH, "a") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def call_model(messages, tools=None):
@@ -381,16 +427,23 @@ def call_model(messages, tools=None):
 
     限流、5xx、超时和断连按指数退避重试；欠费和其他 4xx 立即失败——
     重试解决不了的错误，重试只是白白等待（fail-closed）。重试次数记在 usage["retries"]。
+
+    usage 里除了厂商原样返回的字段，还有统一口径的 prompt / cached / completion / cny。
+    cached 为 None 表示这家没报告缓存，不等于没命中。
     """
-    payload = {"model": MODEL, "messages": messages}
+    if BUDGET_CNY is not None and spent_cny() >= BUDGET_CNY:
+        raise BudgetExceeded(f"累计花费 ¥{spent_cny():.2f} 已到预算上限 ¥{BUDGET_CNY:.0f}，停止调用。")
+
+    provider = PROVIDER
+    payload = {"model": provider.model, "messages": messages}
     if tools:
         payload["tools"] = tools
 
     for attempt in range(MAX_RETRIES + 1):
         try:
             response = requests.post(
-                API_URL,
-                headers={"Authorization": f"Bearer {API_KEY}"},
+                f"{provider.base_url}/chat/completions",
+                headers={"Authorization": f"Bearer {load_key(provider.key_env)}"},
                 json=payload,
                 timeout=120,
             )
@@ -400,7 +453,14 @@ def call_model(messages, tools=None):
             status = response.status_code
             if status < 400:
                 data = response.json()
-                usage = dict(data.get("usage", {}), retries=attempt)
+                raw = data.get("usage") or {}
+                prompt, cached, completion = providers.read_usage(raw)
+                cny = providers.cost_cny(provider, prompt, cached, completion)
+                _record_spend({"time": time.strftime("%Y-%m-%dT%H:%M:%S"), "model": provider.name,
+                               "prompt": prompt, "cached": cached,
+                               "completion": completion, "cny": round(cny, 6)})
+                usage = dict(raw, retries=attempt, prompt=prompt, cached=cached,
+                             completion=completion, cny=cny)
                 return data["choices"][0]["message"], usage
             text = response.text[:300]
             if _is_billing_error(status, text):
@@ -470,13 +530,36 @@ def always_approve(name, arguments_json):
     return True
 
 
-def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=False, allowed_tools=None):
-    """跑一个任务。返回答案、用量，以及完整的调用轨迹。"""
+# 「一句话」版工具描述，用来和详细版对照（模块 2 的实验扩展到多个模型）。
+# 只换顶层 description，参数说明不动——被比较的是「讲不讲用途」，不是「参数说不说清」。
+SHORT_DESCRIPTIONS = {
+    "read_file": "读文件。",
+    "list_files": "列目录。",
+    "grep": "搜索。",
+    "edit_file": "编辑文件。",
+    "bash": "执行命令。",
+    "delegate": "派子 agent。",
+    "run_tests": "运行测试。",
+}
+
+def _with_short_description(schema):
+    fn = dict(schema["function"], description=SHORT_DESCRIPTIONS[schema["function"]["name"]])
+    return dict(schema, function=fn)
+
+
+def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, allowed_tools=None):
+    """跑一个任务。返回答案、用量，以及完整的调用轨迹。repo_map=None 表示跟随全局开关 REPO_MAP。"""
     approve = approve or interactive_approve
+    if repo_map is None:
+        repo_map = REPO_MAP
     if allowed_tools is None:
         allowed_tools = MAIN_TOOLS
     tools = TOOLS if allowed_tools is None else [
         t for t in TOOLS if t["function"]["name"] in allowed_tools]
+    if TOOL_DESC == "short":
+        tools = [_with_short_description(t) for t in tools]
+    elif TOOL_DESC != "detailed":
+        raise ValueError(f"TOOL_DESC 只能是 detailed 或 short，收到 {TOOL_DESC!r}")
     user_content = task
     if repo_map:
         mapping = build_repo_map(task)
@@ -489,7 +572,8 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=False, al
         {"role": "system", "content": SYSTEM_PROMPT},
         {"role": "user", "content": user_content},
     ]
-    totals = {"steps": 0, "prompt": 0, "completion": 0, "cached": 0, "retries": 0}
+    totals = {"steps": 0, "prompt": 0, "completion": 0, "cached": 0, "retries": 0,
+              "cny": 0.0, "cache_unreported": 0}
     trace = []
     per_call = []
 
@@ -506,6 +590,7 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=False, al
             "sub_prompt": _sub_usage["prompt"],
             "sub_completion": _sub_usage["completion"],
             "sub_cached": _sub_usage["cached"],
+            "sub_cny": _sub_usage["cny"],
             **totals,
         }
 
@@ -514,16 +599,20 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=False, al
         messages.append(message)
 
         totals["steps"] = step
-        totals["prompt"] += usage.get("prompt_tokens", 0)
-        totals["completion"] += usage.get("completion_tokens", 0)
-        totals["cached"] += usage.get("prompt_cache_hit_tokens", 0)
+        cached = usage.get("cached")
+        totals["prompt"] += usage.get("prompt", 0)
+        totals["completion"] += usage.get("completion", 0)
+        totals["cached"] += cached or 0
+        totals["cache_unreported"] += cached is None    # 这几步的 cached=0 是「不知道」
         totals["retries"] += usage.get("retries", 0)
+        totals["cny"] += usage.get("cny", 0.0)
         per_call.append({
             "step": step,
-            "prompt": usage.get("prompt_tokens", 0),
-            "cached": usage.get("prompt_cache_hit_tokens", 0),
-            "completion": usage.get("completion_tokens", 0),
+            "prompt": usage.get("prompt", 0),
+            "cached": cached,
+            "completion": usage.get("completion", 0),
             "retries": usage.get("retries", 0),
+            "cny": usage.get("cny", 0.0),
         })
 
         if verbose and message.get("content"):

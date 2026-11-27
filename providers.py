@@ -1,0 +1,110 @@
+"""模型厂商配置：接口地址、模型名、key、单价，以及各家用量字段的差异。
+
+这几家都提供 OpenAI 兼容的 /chat/completions，所以主循环不需要知道在和谁说话。
+真正的差异藏在两处，而且两处出错都不会报错，只会让数字悄悄变错：
+
+1. 缓存命中的字段名各家不同。读错了，「未缓存输入」和花费都会算错。
+2. 单价和计价规则不同（DeepSeek 分高峰/非高峰）。
+
+单价来自各家官方价格页，2026-11-27 读取，单位统一为 元 / 百万 token。
+"""
+from datetime import datetime, timezone
+from typing import NamedTuple, Optional, Tuple
+
+USD_CNY = 7.2      # DeepSeek 按美元标价；汇率取整，误差远小于实验噪声
+
+
+class Price(NamedTuple):
+    miss: float        # 输入，未命中缓存
+    hit: float         # 输入，命中缓存
+    out: float         # 输出
+
+
+class Provider(NamedTuple):
+    name: str                      # 实验里用的名字
+    base_url: str
+    model: str                     # 发给接口的模型 ID
+    key_env: str                   # env 文件里 key 的变量名
+    price: Price                   # 高峰价（没有分时的厂商就是唯一价格）
+    off_peak: Optional[Price] = None
+    verified: bool = False         # 是否已经真实调通过一次（试跑后改成 True）
+
+
+def _usd(miss, hit, out):
+    return Price(miss * USD_CNY, hit * USD_CNY, out * USD_CNY)
+
+
+_DEEPSEEK = "https://api.deepseek.com/v1"
+_ZHIPU = "https://open.bigmodel.cn/api/paas/v4"
+_DASHSCOPE = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+_MINIMAX = "https://api.minimaxi.com/v1"
+
+PROVIDERS = {p.name: p for p in [
+    # ── 弱 ──
+    Provider("glm-4.7-flash", _ZHIPU, "glm-4.7-flash", "ZHIPU_API_KEY",
+             Price(0, 0, 0)),
+    Provider("qwen-flash", _DASHSCOPE, "qwen-flash", "DASHSCOPE_API_KEY",
+             Price(0.15, 0.03, 1.5)),
+    # ── 中 ──
+    Provider("deepseek-flash", _DEEPSEEK, "deepseek-flash", "DEEPSEEK_API_KEY",
+             _usd(0.30, 0.006, 1.20), off_peak=_usd(0.15, 0.003, 0.60), verified=True),
+    Provider("minimax-m3.1-flash", _MINIMAX, "MiniMax-M3.1-Flash", "MINIMAX_API_KEY",
+             Price(1.0, 0.10, 4.0)),
+    # ── 强 ──
+    Provider("qwen3.7-plus", _DASHSCOPE, "qwen3.7-plus", "DASHSCOPE_API_KEY",
+             Price(2.0, 0.4, 8.0)),
+    Provider("deepseek-v4-pro", _DEEPSEEK, "deepseek-v4-pro", "DEEPSEEK_API_KEY",
+             _usd(1.32, 0.044, 3.96), off_peak=_usd(0.66, 0.022, 1.98), verified=True),
+]}
+
+DEFAULT = "deepseek-flash"
+
+
+def get(name):
+    if name not in PROVIDERS:
+        raise KeyError(f"没有名为 {name!r} 的模型配置；可选：{', '.join(PROVIDERS)}")
+    return PROVIDERS[name]
+
+
+def is_deepseek_peak(when=None):
+    """DeepSeek 高峰：周一到周五 UTC 01:00–04:00 和 06:00–10:00。
+
+    不处理中国法定节假日——节假日当天会被按高峰计价，算多不算少。
+    """
+    when = (when or datetime.now(timezone.utc)).astimezone(timezone.utc)
+    if when.weekday() >= 5:
+        return False
+    return 1 <= when.hour < 4 or 6 <= when.hour < 10
+
+
+def price_at(provider, when=None):
+    if provider.off_peak is None:
+        return provider.price
+    return provider.price if is_deepseek_peak(when) else provider.off_peak
+
+
+def read_usage(usage):
+    """把各家的 usage 统一成 (输入, 缓存命中, 输出)。
+
+    缓存字段不存在时返回 None 而不是 0：「没命中」和「这家不报告」是两回事，
+    混成 0 会让「未缓存输入」看起来等于全部输入，读表的人分不出是哪一种。
+    """
+    prompt = usage.get("prompt_tokens") or 0
+    completion = usage.get("completion_tokens") or 0
+    if "prompt_cache_hit_tokens" in usage:                          # DeepSeek
+        cached = usage["prompt_cache_hit_tokens"]
+    elif isinstance(usage.get("prompt_tokens_details"), dict) and \
+            "cached_tokens" in usage["prompt_tokens_details"]:      # OpenAI 兼容
+        cached = usage["prompt_tokens_details"]["cached_tokens"]
+    elif "cached_tokens" in usage:                                  # 少数厂商放在顶层
+        cached = usage["cached_tokens"]
+    else:
+        cached = None
+    return prompt, cached, completion
+
+
+def cost_cny(provider, prompt, cached, completion, when=None):
+    """这一次调用花了多少钱。缓存字段缺失时按全部未命中算——宁可高估。"""
+    p = price_at(provider, when)
+    hit = cached or 0
+    return ((prompt - hit) * p.miss + hit * p.hit + completion * p.out) / 1e6

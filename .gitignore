@@ -3,3 +3,4 @@ __pycache__/
 *.pyc
 .venv/
 results/_work/
+results/_ledger.jsonl

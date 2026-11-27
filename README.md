@@ -5,8 +5,8 @@
 从零手写一个命令行 coding agent，不用任何 agent 框架。每一行都是自己敲的，每一个
 设计决定都要能说出理由。
 
-核心代码约 1,140 行、实验与评测约 520 行，七个工具（`read_file` / `list_files` /
-`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），60 个测试。
+核心代码约 1,350 行、实验与评测约 600 行，七个工具（`read_file` / `list_files` /
+`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），92 个测试。
 
 > 模块 0–9 已完成。下面写的每个数字都来自 `results/` 里的原始数据，可以自己重跑
 > 核对。**没有测过的东西不会写成结论**——包括三个「做了但结论是负面」的模块。
@@ -18,10 +18,21 @@ mkdir -p ~/.config/agent-from-scratch
 echo "DEEPSEEK_API_KEY=sk-..." > ~/.config/agent-from-scratch/env
 chmod 600 ~/.config/agent-from-scratch/env
 
-python3 -m unittest test_tools -v     # 不调模型，不花钱
+python3 -m unittest test_tools test_providers -v   # 不调模型，不花钱
 python3 agent.py                       # 跑一次任务
 python3 experiment.py 10               # 跑对照实验
 ```
+
+**换模型（模块 10，进行中）。** 支持的模型和单价写在 `providers.py`，都走 OpenAI 兼容接口。
+在 env 文件里按需添加 `ZHIPU_API_KEY` / `DASHSCOPE_API_KEY` / `MINIMAX_API_KEY`，没用到的厂商不需要配：
+
+```bash
+AGENT_MODEL=qwen-flash python3 agent.py          # 用指定模型跑一次
+python3 evaluate.py pilot                        # 每个已配 key 的模型各试跑一次
+```
+
+每次调用的花费追加记到 `results/_ledger.jsonl`（不提交），累计达到 `BUDGET_CNY`（默认 ¥200）后，
+后续调用直接拒绝，已经跑完的数据照常保存。
 
 ## 已经测出来的东西
 

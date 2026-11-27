@@ -7,6 +7,19 @@ import json
 from agent import WORKSPACE, run_tool
 
 
+def setUpModule():
+    # 任何测试都不许碰真实的花费账本：mock 出来的调用也会记账
+    import tempfile, agent as A
+    global _ledger_dir
+    _ledger_dir = tempfile.TemporaryDirectory()
+    A.LEDGER_PATH = os.path.join(_ledger_dir.name, "ledger.jsonl")
+    A._spent = None
+
+
+def tearDownModule():
+    _ledger_dir.cleanup()
+
+
 class SafePathTests(unittest.TestCase):
     def assert_refused(self, path):
         result = run_tool("read_file", '{"path": "%s"}' % path)
