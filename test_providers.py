@@ -171,7 +171,7 @@ class FreeOnlyTests(LedgerIsolation):
                 A.call_model([])
 
     def test_free_quota_model_stops_at_ninety_percent(self):
-        plus = P.get("qwen3.7-plus")
+        plus = P.get("qwen3.7-plus")._replace(free_tokens=1_000_000)   # 固定在测试里，不随退役配置变
         self.spend("qwen3.7-plus", 899_000)
         usage = {"prompt_tokens": 500, "completion_tokens": 500}
         with mock.patch.object(A, "PROVIDER", plus), \
@@ -182,6 +182,12 @@ class FreeOnlyTests(LedgerIsolation):
             with self.assertRaises(A.BudgetExceeded) as ctx:
                 A.call_model([])
         self.assertIn("免费额度", str(ctx.exception))
+
+    def test_retired_qwen_plus_is_never_called(self):
+        with mock.patch.object(A, "PROVIDER", P.get("qwen3.7-plus")), \
+             mock.patch.object(A.requests, "post", side_effect=AssertionError("不该发请求")):
+            with self.assertRaises(A.BudgetExceeded):
+                A.call_model([])
 
     def test_counts_tokens_written_by_other_processes(self):
         self.spend("qwen3.7-plus", 950_000)

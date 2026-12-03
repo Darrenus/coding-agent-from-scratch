@@ -57,8 +57,10 @@ PROVIDERS = {p.name: p for p in [
     Provider("qwen-flash", _DASHSCOPE, "qwen-flash", "DASHSCOPE_API_KEY",
              _usd(0.05, 0.01, 0.40), verified=True, free_tokens=0),      # 没有免费额度 → 不再调用
     # 价格页标了限时 8 折，这里按原价记——宁可高估
+    # 免费额度 100 万；主实验 44 次后账本已记 96.8 万（单次调用可上万，90% 闸门挡不住最后一次的超出部分）。
+    # 剩下的额度不值得冒险，2026-12-03 起退役：上限改成 0，代码不再调用。
     Provider("qwen3.7-plus", _DASHSCOPE, "qwen3.7-plus", "DASHSCOPE_API_KEY",
-             _usd(0.40, 0.08, 1.60), verified=True, free_tokens=1_000_000),
+             _usd(0.40, 0.08, 1.60), verified=True, free_tokens=0),
     # 智谱。用户规定：赠送的资源包不许用完，也绝不能产生付费。
     # glm-4.7-flash 价格页标「免费」，理论上不扣任何资源包。但没验证过之前先当它会扣
     # 「所有按 tokens 计费的基础模型」那个 200 万的通用包：上限设 100 万（代码到 90 万就停），
