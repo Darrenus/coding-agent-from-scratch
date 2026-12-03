@@ -51,10 +51,10 @@ PROVIDERS = {p.name: p for p in [
              _usd(1.32, 0.044, 3.96), off_peak=_usd(0.66, 0.022, 1.98), verified=True),
     # 通义（Model Studio 新加坡地域，美元标价，≤256K 档；隐式缓存命中按输入价 20% 计）
     Provider("qwen-flash", _DASHSCOPE, "qwen-flash", "DASHSCOPE_API_KEY",
-             _usd(0.05, 0.01, 0.40)),
+             _usd(0.05, 0.01, 0.40), verified=True),
     # 价格页标了限时 8 折，这里按原价记——宁可高估
     Provider("qwen3.7-plus", _DASHSCOPE, "qwen3.7-plus", "DASHSCOPE_API_KEY",
-             _usd(0.40, 0.08, 1.60)),
+             _usd(0.40, 0.08, 1.60), verified=True),
     # 备选，不进主实验：免费。2×2 里出现「弱模型上翻转」时，用它再验证一家
     Provider("glm-4.7-flash", _ZHIPU, "glm-4.7-flash", "ZHIPU_API_KEY",
              Price(0, 0, 0)),
