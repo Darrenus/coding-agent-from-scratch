@@ -65,15 +65,16 @@ PROVIDERS = {p.name: p for p in [
     # 最坏也只用掉通用包的 45%。试跑后确认资源包余额没变，再改成 None。
     Provider("glm-4.7-flash", _ZHIPU, "glm-4.7-flash", "ZHIPU_API_KEY",
              Price(0, 0, 0), free_tokens=1_000_000),
-    # 备选：有 1500 万 token 的专属赠送包（2027-01-03 到期）。代码到 1350 万就停；
+    # 有 1500 万 token 的专属赠送包（2027-01-03 到期；试跑后用户核实确实扣的是这个包）。代码到 1350 万就停；
     # 180 次预计 600–800 万。单价按 Z.ai 国际站 $0.15/$0.50 估，只用于账本，赠送包内实际不收费。
     Provider("glm-5.3-flash", _ZHIPU, "glm-5.3-flash", "ZHIPU_API_KEY",
-             _usd(0.15, 0.03, 0.50), free_tokens=15_000_000),
+             _usd(0.15, 0.03, 0.50), verified=True, free_tokens=15_000_000),
 ]}
 
 # 2026-12-03 调整：用户只允许阿里云用免费额度，通义强模型补不齐 180 次，
 # 改成「三家弱模型 + DeepSeek 强模型」。qwen-flash 保留已经跑完的约 3 轮数据。
-MAIN = ("deepseek-flash", "deepseek-v4-pro", "qwen-flash", "glm-4.7-flash")
+# 同日再调整：glm-4.7-flash 平台过载（1305），换成 glm-5.3-flash（扣它的 1500 万专属包，已核实）。
+MAIN = ("deepseek-flash", "deepseek-v4-pro", "qwen-flash", "glm-5.3-flash")
 DEFAULT = "deepseek-flash"
 
 
