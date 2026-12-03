@@ -144,5 +144,60 @@ class VerifierTests(unittest.TestCase):
                 E._verify(bad, E._prepare_workspace(bad, "."))
 
 
+def rows_of(task, values, correct=True, **extra):
+    return [dict({"task": task, "total_prompt": v, "correct": correct}, **extra) for v in values]
+
+
+class BootstrapTests(unittest.TestCase):
+    """自助法置信区间：不调模型，用造出来的数据验证它会说「有」也会说「没有」。"""
+
+    def test_same_distribution_interval_contains_zero(self):
+        a = rows_of("q1", [10, 12, 9, 11, 13]) + rows_of("q2", [100, 120, 90, 110, 130])
+        b = rows_of("q1", [11, 9, 13, 10, 12]) + rows_of("q2", [110, 90, 130, 100, 120])
+        ci = E.bootstrap_ci(a, b, E.median_ratio)
+        self.assertFalse(E.excludes_zero(ci))
+
+    def test_doubling_is_detected(self):
+        b = rows_of("q1", [10, 12, 9, 11, 13]) + rows_of("q2", [100, 120, 90, 110, 130])
+        a = [dict(r, total_prompt=r["total_prompt"] * 2) for r in b]
+        point, lo, hi = E.bootstrap_ci(a, b, E.median_ratio)
+        self.assertAlmostEqual(point, 1.0, delta=0.05)
+        self.assertGreater(lo, 0)
+
+    def test_one_runaway_run_does_not_create_an_effect(self):
+        # GLM 的问题：一次失控长跑会把均值拉高好几倍，但中位数不该动
+        b = rows_of("q1", [10, 11, 12, 10, 11])
+        a = rows_of("q1", [10, 11, 12, 10, 500])
+        self.assertAlmostEqual(E.median_ratio(E._by_task(a), E._by_task(b), "total_prompt"), 0, delta=0.01)
+
+    def test_each_task_weighs_the_same(self):
+        # 小题翻倍、大题不变：几何平均是 √2−1，而不是被大题淹没成接近 0
+        b = rows_of("small", [1_000] * 5) + rows_of("big", [100_000] * 5)
+        a = rows_of("small", [2_000] * 5) + rows_of("big", [100_000] * 5)
+        self.assertAlmostEqual(E.median_ratio(E._by_task(a), E._by_task(b), "total_prompt"),
+                               2 ** 0.5 - 1, delta=0.01)
+
+    def test_resampling_keeps_task_mix(self):
+        import random
+        g = E._by_task(rows_of("q1", [1, 2, 3]) + rows_of("q2", [4, 5]))
+        r = E._resample(g, random.Random(1))
+        self.assertEqual({t: len(v) for t, v in r.items()}, {"q1": 3, "q2": 2})
+
+    def test_same_seed_same_interval(self):
+        a = rows_of("q1", [10, 15, 9, 30, 13])
+        b = rows_of("q1", [11, 9, 13, 10, 12])
+        self.assertEqual(E.bootstrap_ci(a, b, E.median_ratio), E.bootstrap_ci(a, b, E.median_ratio))
+
+    def test_accuracy_diff(self):
+        b = rows_of("q1", [1] * 4, correct=True)
+        a = rows_of("q1", [1] * 2, correct=True) + rows_of("q1", [1] * 2, correct=False)
+        self.assertAlmostEqual(E.accuracy_diff(E._by_task(a), E._by_task(b)), -0.5)
+
+    def test_flip_needs_both_directions_clear(self):
+        cells = {("no-map", "m1"): (0.4, 0.1, 0.8), ("no-map", "m2"): (-0.3, -0.5, -0.1),
+                 ("short", "m1"): (0.4, 0.1, 0.8), ("short", "m2"): (-0.3, -0.5, 0.05)}
+        self.assertEqual(E.find_flips(cells), [("no-map", ["m1"], ["m2"])])
+
+
 if __name__ == "__main__":
     unittest.main()

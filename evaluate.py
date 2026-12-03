@@ -7,6 +7,7 @@
 「效应是否超过噪声」成为默认输出而不是事后补做。
 """
 import json
+import math
 import os
 import random
 import shutil
@@ -482,6 +483,108 @@ def main10_summary(models=None, metric="total_prompt"):
             print(f"{model:<17}{len(rows):>4}{base_acc:>9.0%}{floor:>7.0%}" + "".join(f"{c:>20}" for c in cells))
 
 
+# ── 自助法（bootstrap）置信区间 ──────────────────────────────────────────
+# 上面的「底噪」只拿 default 和 default#AA 两组的差当噪声，有两个毛病：
+# 1. 只有一个数，碰巧两组接近（比如中位数恰好相等 → 底噪 0%）就什么都「过线」；
+# 2. 均值会被失控的长跑拉偏（GLM 问答 90 次里 20 次超过中位数 4 倍，底噪因此 76%）。
+# 这里改成：把已有数据按题有放回地重抽几千遍，每遍重算效应，看效应落在哪个区间。
+# 区间不含 0 才算有效应。不用再跑模型，不花钱。
+
+def _by_task(rows):
+    groups = {}
+    for r in rows:
+        groups.setdefault(r["task"], []).append(r)
+    return groups
+
+
+def _resample(groups, rng):
+    """按题分层重抽：每道题内部有放回抽同样多次，题目组成保持不变。"""
+    return {t: [rng.choice(rs) for _ in rs] for t, rs in groups.items()}
+
+
+def median_ratio(arm, base, metric):
+    """逐题取中位数之比，再跨题取几何平均，减 1。
+
+    逐题比是因为各题 token 量级差好几倍，混在一起取中位数会在题目之间跳；
+    几何平均让每道题权重相同；+1 只为容忍 0（比如 sub_calls）。
+    """
+    logs = [math.log((statistics.median(r[metric] for r in arm[t]) + 1) /
+                     (statistics.median(r[metric] for r in base[t]) + 1))
+            for t in arm if t in base]
+    return math.exp(statistics.mean(logs)) - 1
+
+
+def accuracy_diff(arm, base, metric=None):
+    """正确率差，每道题权重相同。"""
+    acc = lambda rs: sum(r["correct"] for r in rs) / len(rs)
+    return statistics.mean(acc(arm[t]) - acc(base[t]) for t in arm if t in base)
+
+
+def bootstrap_ci(arm_rows, base_rows, stat, metric="total_prompt", n=2000, seed=0, level=0.95):
+    """返回 (点估计, 区间下限, 区间上限)。种子固定，同样的数据永远给同样的区间。"""
+    rng = random.Random(seed)
+    arm, base = _by_task(arm_rows), _by_task(base_rows)
+    point = stat(arm, base, metric)
+    sims = sorted(stat(_resample(arm, rng), _resample(base, rng), metric) for _ in range(n))
+    tail = (1 - level) / 2
+    return point, sims[int(n * tail)], sims[int(n * (1 - tail)) - 1]
+
+
+def excludes_zero(ci):
+    return ci[1] > 0 or ci[2] < 0
+
+
+def find_flips(cells):
+    """cells: {(开关, 模型): (点, 低, 高)}。翻转 = 同一开关下，有模型区间整体 > 0、另一个整体 < 0。"""
+    flips = []
+    for knob in sorted({k for k, _ in cells}):
+        up = [m for (k, m), ci in cells.items() if k == knob and ci[1] > 0]
+        down = [m for (k, m), ci in cells.items() if k == knob and ci[2] < 0]
+        if up and down:
+            flips.append((knob, up, down))
+    return flips
+
+
+def main10_bootstrap(models=None, metric="total_prompt", n=2000):
+    """跨模型汇总的自助法版本：每格给 95% 区间，区间不含 0 记 ✓。
+
+    先拿 default 对 default#AA 做一遍同样的计算——两组配置完全一样，
+    区间理应含 0；如果 A/A 也频繁「显著」，说明这个方法在这点样本上不可信。
+    """
+    import providers
+    models = models or providers.MAIN
+    knobs = [a for a in ARMS10 if a != "default"]
+    pct = lambda ci: f"{ci[0]:+.0%} [{ci[1]:+.0%},{ci[2]:+.0%}]"
+    tested = 0
+    for kind in ("qa", "repair"):
+        name = "只读问答" if kind == "qa" else "修 bug"
+        print(f"\n{name}：{metric} 逐题中位数相对基线的变化，95% 区间（✓ = 区间不含 0）")
+        print(f"{'模型':<17}{'A/A 自检':>22}" + "".join(f"{k:>26}" for k in knobs))
+        cells, acc_cells = {}, {}
+        for model in models:
+            rows = [r for r in _load_jsonl(_main10_path(model)) if r.get("kind") == kind]
+            by = {a: [r for r in rows if r["arm"] == a] for a in list(ARMS10) + ["default#AA"]}
+            if not by["default"] or not by["default#AA"]:
+                continue
+            aa = bootstrap_ci(by["default"], by["default#AA"], median_ratio, metric, n)
+            base = by["default"] + by["default#AA"]
+            line = f"{model:<17}{pct(aa) + (' ✓' if excludes_zero(aa) else '  '):>22}"
+            for k in knobs:
+                ci = bootstrap_ci(by[k], base, median_ratio, metric, n)
+                cells[(k, model)] = ci
+                acc_cells[(k, model)] = bootstrap_ci(by[k], base, accuracy_diff, metric, n)
+                tested += 1
+                line += f"{pct(ci) + (' ✓' if excludes_zero(ci) else '  '):>26}"
+            print(line)
+        hurt = [f"{m} {k} {pct(ci)}" for (k, m), ci in acc_cells.items() if ci[2] < 0]
+        print("  正确率显著下降：" + ("；".join(hurt) if hurt else "无"))
+        flips = find_flips(cells)
+        print("  方向相反（翻转）：" + ("；".join(f"{k}：{'/'.join(u)} 变多，{'/'.join(d)} 变少"
+                                       for k, u, d in flips) if flips else "无"))
+    print(f"\n共检验 {tested} 格，按 95% 区间，纯属巧合也会有约 {tested * 0.05:.1f} 格显示 ✓。"
+          "\n每格每题只有 5 次（qwen-flash 约 3 次），区间偏窄，单独一格 ✓ 不足为凭。")
+
+
 if __name__ == "__main__":
     import sys
     cmd = sys.argv[1] if len(sys.argv) >= 2 else ""
@@ -493,7 +596,11 @@ if __name__ == "__main__":
         main10_report(sys.argv[2:] or None)
     elif cmd == "main10-summary":
         main10_summary(sys.argv[2:] or None)
+    elif cmd == "main10-bootstrap":
+        main10_bootstrap(sys.argv[2:] or None)
     else:
         print("用法：python3 evaluate.py pilot [模型名 ...]\n"
               "      python3 evaluate.py main10 <模型名> [轮数]\n"
-              "      python3 evaluate.py main10-report [模型名 ...]")
+              "      python3 evaluate.py main10-report [模型名 ...]\n"
+              "      python3 evaluate.py main10-summary [模型名 ...]\n"
+              "      python3 evaluate.py main10-bootstrap [模型名 ...]")

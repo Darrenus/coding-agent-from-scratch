@@ -6,7 +6,7 @@
 设计决定都要能说出理由。
 
 核心代码约 1,350 行、实验与评测约 600 行，七个工具（`read_file` / `list_files` /
-`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），117 个测试。
+`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），125 个测试。
 
 > 模块 0–9 已完成。下面写的每个数字都来自 `results/` 里的原始数据，可以自己重跑
 > 核对。**没有测过的东西不会写成结论**——包括三个「做了但结论是负面」的模块。
@@ -32,6 +32,7 @@ AGENT_MODEL=qwen-flash python3 agent.py          # 用指定模型跑一次
 python3 evaluate.py pilot                        # 每个已配 key 的模型各试跑一次
 python3 evaluate.py main10 qwen-flash            # 主实验：一个模型 180 次，可中断续跑
 python3 evaluate.py main10-report                # 每个模型、每类任务一张带底噪的表
+python3 evaluate.py main10-bootstrap             # 跨模型：逐题中位数 + 自助法 95% 区间，找方向相反的开关
 ```
 
 每次调用的花费追加记到 `results/_ledger.jsonl`（不提交），累计达到 `BUDGET_CNY`（默认 ¥200）后，

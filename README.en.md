@@ -7,7 +7,7 @@ is hand-written, and every design decision has to come with a reason.
 
 ~1,350 lines of core code plus ~600 lines of experiments and evaluation. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-117 tests.
+125 tests.
 
 > Modules 0–9 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
@@ -35,6 +35,7 @@ AGENT_MODEL=qwen-flash python3 agent.py          # run once with a given model
 python3 evaluate.py pilot                        # one pilot run per model that has a key
 python3 evaluate.py main10 qwen-flash            # main experiment: 180 runs per model, resumable
 python3 evaluate.py main10-report                # one noise-calibrated table per model and task type
+python3 evaluate.py main10-bootstrap             # cross-model: per-task medians + bootstrap 95% CIs, looks for flips
 ```
 
 Every call's cost is appended to `results/_ledger.jsonl` (not committed). Once the running total reaches
