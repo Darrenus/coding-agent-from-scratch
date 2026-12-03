@@ -59,9 +59,16 @@ PROVIDERS = {p.name: p for p in [
     # 价格页标了限时 8 折，这里按原价记——宁可高估
     Provider("qwen3.7-plus", _DASHSCOPE, "qwen3.7-plus", "DASHSCOPE_API_KEY",
              _usd(0.40, 0.08, 1.60), verified=True, free_tokens=1_000_000),
-    # 智谱：免费、不限总量（只限速）
+    # 智谱。用户规定：赠送的资源包不许用完，也绝不能产生付费。
+    # glm-4.7-flash 价格页标「免费」，理论上不扣任何资源包。但没验证过之前先当它会扣
+    # 「所有按 tokens 计费的基础模型」那个 200 万的通用包：上限设 100 万（代码到 90 万就停），
+    # 最坏也只用掉通用包的 45%。试跑后确认资源包余额没变，再改成 None。
     Provider("glm-4.7-flash", _ZHIPU, "glm-4.7-flash", "ZHIPU_API_KEY",
-             Price(0, 0, 0)),
+             Price(0, 0, 0), free_tokens=1_000_000),
+    # 备选：有 1500 万 token 的专属赠送包（2027-01-03 到期）。代码到 1350 万就停；
+    # 180 次预计 600–800 万。单价按 Z.ai 国际站 $0.15/$0.50 估，只用于账本，赠送包内实际不收费。
+    Provider("glm-5.3-flash", _ZHIPU, "glm-5.3-flash", "ZHIPU_API_KEY",
+             _usd(0.15, 0.03, 0.50), free_tokens=15_000_000),
 ]}
 
 # 2026-12-03 调整：用户只允许阿里云用免费额度，通义强模型补不齐 180 次，

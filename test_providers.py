@@ -112,7 +112,7 @@ class PricingTests(unittest.TestCase):
         self.assertEqual(P.cost_cny(qw, 1_000_000, None, 0), P.cost_cny(qw, 1_000_000, 0, 0))
 
     def test_free_model_costs_nothing(self):
-        self.assertEqual(P.cost_cny(P.get("glm-4.7-flash"), 10**6, None, 10**6), 0)
+        self.assertEqual(P.cost_cny(P.get("glm-4.7-flash"), 10**6, None, 10**6), 0)   # 免费模型账本记 0
 
     def test_unknown_model_name_is_refused(self):
         with self.assertRaises(KeyError):
@@ -195,10 +195,15 @@ class FreeOnlyTests(LedgerIsolation):
             A.call_model([])
 
     def test_current_lineup_matches_the_users_rule(self):
-        # 用户规定：阿里云只能用免费额度。通义的模型必须都有 free_tokens
+        # 用户规定：阿里云、智谱都只能用免费额度。这两家的模型必须都有 free_tokens
         for p in P.PROVIDERS.values():
-            if p.key_env == "DASHSCOPE_API_KEY":
+            if p.key_env in ("DASHSCOPE_API_KEY", "ZHIPU_API_KEY"):
                 self.assertIsNotNone(p.free_tokens, p.name)
+
+    def test_glm_caps_stay_well_inside_the_gifted_packs(self):
+        # 200 万通用包、1500 万 glm-5.3-flash 专属包：代码停下时都还剩至少一成
+        self.assertLessEqual(P.get("glm-4.7-flash").free_tokens * A.FREE_MARGIN, 0.9 * 2_000_000)
+        self.assertLessEqual(P.get("glm-5.3-flash").free_tokens * A.FREE_MARGIN, 0.9 * 15_000_000)
 
 
 class BudgetTests(LedgerIsolation):
