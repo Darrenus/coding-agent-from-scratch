@@ -252,7 +252,8 @@ def report(rows, baseline):
     for a in arms:
         g = agg[a]
         print(f"{a:<18}{g['correct']:>4}/{g['n']:<3}"
-              + "".join(f"{g[m]:>10.0%} " if m in RATE_METRICS else f"{g[m]:>11,.1f}"
+              + "".join(f"{g[m]:>10.0%} " if m in RATE_METRICS
+                        else f"{g[m]:>11.4f}" if m == "cny" else f"{g[m]:>11,.1f}"
                         for m in METRICS))
 
     if aa not in agg:
@@ -269,15 +270,21 @@ def report(rows, baseline):
             floor = abs(agg[aa][m] - agg[baseline][m])
             effects = [abs(agg[a][m] - base) for a in others]
         else:                                    # 其余用相对变化
-            base = (agg[baseline][m] + agg[aa][m]) / 2 or 1
-            floor = abs(agg[aa][m] - agg[baseline][m]) / base
-            effects = [abs(agg[a][m] - base) / base for a in others]
+            base = (agg[baseline][m] + agg[aa][m]) / 2
+            denom = base or 1                    # 只防除零；差值仍按真实基线算，否则全 0 的指标会显示 100% ✓
+            floor = abs(agg[aa][m] - agg[baseline][m]) / denom
+            effects = [abs(agg[a][m] - base) / denom for a in others]
         fmt = "{:>11.2f}" if m in COUNT_METRICS else "{:>11.0%}"
         cells = [f"{fmt.format(e)} {'✓' if e > floor * 1.5 else '✗'}" for e in effects]
         if m in COUNT_METRICS:
             cell, fl = f"{base:>12.2f}", f"{floor:>7.2f} "
         else:
-            cell = f"{base:>12.0%}" if m in RATE_METRICS else f"{base:>12,.0f}"
+            if m in RATE_METRICS:
+                cell = f"{base:>12.0%}"
+            elif m == "cny":                     # 单次几分钱，取整会显示成 0
+                cell = f"{base:>12.4f}"
+            else:
+                cell = f"{base:>12,.0f}"
             fl = f"{floor:>7.0%} "
         print(f"{m:<12}{cell}{fl}" + "".join(f"{c:>14}" for c in cells))
 
@@ -441,6 +448,40 @@ def main10_report(models=None):
             report(sel, "default")
 
 
+def main10_summary(models=None, metric="total_prompt"):
+    """跨模型汇总：每个开关相对基线的变化，带方向（+ 变多 / − 变少）。
+
+    report() 只看效应大小；判断「翻转」要看方向，所以这里保留正负号。
+    每格和该模型、该类任务自己的 A/A 底噪比较：✓ 表示超过底噪 1.5 倍。
+    """
+    import providers
+    models = models or providers.MAIN
+    knobs = [a for a in ARMS10 if a != "default"]
+    for kind in ("qa", "repair"):
+        print(f"\n{'只读问答' if kind == 'qa' else '修 bug'}：{metric} 相对基线的变化（括号里是正确率变化）")
+        print(f"{'模型':<17}{'n':>4}{'基线正确率':>8}{'底噪':>6}" + "".join(f"{k:>20}" for k in knobs))
+        for model in models:
+            rows = [r for r in _load_jsonl(_main10_path(model)) if r.get("kind") == kind]
+            by = {a: [r for r in rows if r["arm"] == a] for a in list(ARMS10) + ["default#AA"]}
+            if not by["default"] or not by["default#AA"]:
+                continue
+            mean = lambda rs: statistics.mean(r[metric] for r in rs)
+            acc = lambda rs: sum(r["correct"] for r in rs) / len(rs)
+            b1, b2 = mean(by["default"]), mean(by["default#AA"])
+            base = (b1 + b2) / 2 or 1
+            floor = abs(b1 - b2) / base
+            base_acc = acc(by["default"] + by["default#AA"])
+            cells = []
+            for k in knobs:
+                if not by[k]:
+                    cells.append(f"{'—':>20}")
+                    continue
+                eff = (mean(by[k]) - base) / base
+                mark = "✓" if abs(eff) > floor * 1.5 else "✗"
+                cells.append(f"{eff:>+9.0%} {mark} ({acc(by[k]) - base_acc:>+4.0%})")
+            print(f"{model:<17}{len(rows):>4}{base_acc:>9.0%}{floor:>7.0%}" + "".join(f"{c:>20}" for c in cells))
+
+
 if __name__ == "__main__":
     import sys
     cmd = sys.argv[1] if len(sys.argv) >= 2 else ""
@@ -450,6 +491,8 @@ if __name__ == "__main__":
         main10(sys.argv[2], reps=int(sys.argv[3]) if len(sys.argv) >= 4 else 5)
     elif cmd == "main10-report":
         main10_report(sys.argv[2:] or None)
+    elif cmd == "main10-summary":
+        main10_summary(sys.argv[2:] or None)
     else:
         print("用法：python3 evaluate.py pilot [模型名 ...]\n"
               "      python3 evaluate.py main10 <模型名> [轮数]\n"

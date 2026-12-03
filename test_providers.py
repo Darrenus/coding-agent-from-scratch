@@ -365,6 +365,15 @@ class SubCallsReportTests(unittest.TestCase):
         self.assertIn("2.00 ✓", line)
         self.assertNotIn("%", line)
 
+    def test_metric_that_is_zero_everywhere_is_not_an_effect(self):
+        # 以前基线为 0 时被替换成 1，差值也按 1 算，于是全 0 的指标显示「100% ✓」
+        rows = [self.row("base", 0), self.row("base#AA", 0), self.row("knob", 0)]
+        for r in rows:
+            r["sub_prompt"] = 0
+        line = next(l for l in self.report(rows).splitlines() if l.startswith("sub_prompt"))
+        self.assertIn("0% ✗", line)
+        self.assertNotIn("✓", line)
+
     def test_equal_sub_calls_is_not_an_effect(self):
         rows = [self.row("base", 1), self.row("base#AA", 1), self.row("knob", 1)]
         line = next(l for l in self.report(rows).splitlines() if l.startswith("sub_calls"))
