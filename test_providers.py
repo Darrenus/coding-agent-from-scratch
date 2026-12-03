@@ -155,6 +155,26 @@ class CallModelProviderTests(LedgerIsolation):
 
 
 class BudgetTests(LedgerIsolation):
+    def test_sees_spend_written_by_other_processes(self):
+        # 主实验 4 个进程共用一个账本：别的进程花的钱也必须算进上限
+        self.assertEqual(A.spent_cny(), 0)
+        with open(A.LEDGER_PATH, "a") as f:
+            f.write(json.dumps({"cny": 150.0}) + "\n")
+        self.assertAlmostEqual(A.spent_cny(), 150.0)
+        with open(A.LEDGER_PATH, "a") as f:
+            f.write(json.dumps({"cny": 60.0}) + "\n")
+        with self.assertRaises(A.BudgetExceeded):
+            A.call_model([])
+
+    def test_half_written_line_is_read_later_not_lost(self):
+        with open(A.LEDGER_PATH, "a") as f:
+            f.write(json.dumps({"cny": 1.0}) + "\n" + '{"cny": 2.')
+        self.assertAlmostEqual(A.spent_cny(), 1.0)
+        with open(A.LEDGER_PATH, "a") as f:
+            f.write('5}\n')
+        self.assertAlmostEqual(A.spent_cny(), 3.5)
+
+
     def test_over_budget_refuses_before_any_request(self):
         with open(A.LEDGER_PATH, "w") as f:
             f.write(json.dumps({"cny": 150.0}) + "\n" + json.dumps({"cny": 60.0}) + "\n")

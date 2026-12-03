@@ -61,8 +61,7 @@ REPAIR_TASKS = [
          "直到全部通过。你看不到测试源码，只能从断言信息反推应有的行为。",
          ("", ),
          fixture="shop-hidden",
-         hidden_tests="shop-hidden-tests",
-         verify="python3 -m unittest discover -s ../shop-hidden-tests -t ../shop-hidden-tests"),
+         hidden_tests="shop-hidden-tests"),    # 复验由 _verify 用隐藏测试的绝对路径完成
 ]
 
 BREADTH_TASKS = [
@@ -95,24 +94,49 @@ def _apply(config):
     return old
 
 
+WORK_DIR = os.path.join(RESULTS, "_work")    # 并行跑多个模型时，每个进程要各用一个
+
+
 def _prepare_workspace(task, root):
     """只读任务直接用 root；修复任务复制一份干净夹具。"""
     if not task.fixture:
         return root
-    work = os.path.join(RESULTS, "_work", task.fixture)
+    work = os.path.join(WORK_DIR, task.fixture)
     shutil.rmtree(work, ignore_errors=True)
     os.makedirs(os.path.dirname(work), exist_ok=True)
     shutil.copytree(os.path.join(FIXTURES, task.fixture), work)
     return work
 
 
+class VerifierError(RuntimeError):
+    """复验器自己出错了（找不到测试、一条都没跑）。这时不能判「答错」，必须停下来。"""
+
+
 def _verify(task, workspace):
-    """用独立的命令复验，而不是信 agent 自己说「我跑通了」。"""
-    if not task.verify:
-        return None
+    """用独立的命令复验，而不是信 agent 自己说「我跑通了」。
+
+    隐藏测试题以前用相对路径 ../shop-hidden-tests，工作区挪到 results/_work 之后
+    那个目录根本不存在，unittest 报 ImportError、退出码 1，于是每次都被判成「答错」。
+    所以现在：隐藏测试用绝对路径；并且一条测试都没跑成的，一律当复验器故障抛出。
+    """
+    import re
     import subprocess
-    proc = subprocess.run(task.verify, shell=True, cwd=workspace,
-                          capture_output=True, text=True, timeout=120)
+    import sys
+    if task.hidden_tests:
+        hidden = os.path.join(FIXTURES, task.hidden_tests)
+        cmd = [sys.executable, "-m", "unittest", "discover", "-s", hidden, "-t", hidden]
+        env = dict(os.environ, PYTHONPATH=workspace)
+        proc = subprocess.run(cmd, cwd=workspace, env=env, capture_output=True,
+                              text=True, timeout=120, stdin=subprocess.DEVNULL)
+    elif task.verify:
+        proc = subprocess.run(task.verify, shell=True, cwd=workspace, capture_output=True,
+                              text=True, timeout=120, stdin=subprocess.DEVNULL)
+    else:
+        return None
+    out = proc.stdout + proc.stderr
+    ran = re.search(r"^Ran (\d+) tests?", out, re.M)
+    if not ran or int(ran.group(1)) == 0:
+        raise VerifierError(f"{task.id} 的复验没有跑成任何测试：{out[-300:]}")
     return proc.returncode == 0
 
 
@@ -320,9 +344,113 @@ def pilot(models=None, max_steps=15):
     return rows
 
 
+# ── 模块 10 主实验：4 个模型 × 6 组配置 × 6 道题 × 5 轮 ─────────────────
+#
+# 每个模型一个进程，四个进程并行。为此：
+# - 修 bug 题的工作区按模型分开（WORK_DIR），否则四个进程会互相覆盖文件；
+# - 每跑完一次就追加一行到 results/main10-<模型>.jsonl，中断后重启会跳过已完成的，
+#   不重跑、不重复花钱；
+# - DeepSeek 在高峰时段暂停等待，非高峰价格是一半。
+
+ARMS10 = {
+    "default":    {},
+    "exact-only": {"EDIT_STRATEGIES": ("exact",)},
+    "no-range":   {"RANGE_READS": False},
+    "no-map":     {"REPO_MAP": False},
+    "short-desc": {"TOOL_DESC": "short"},
+}
+TASKS10 = [("qa", t, MINI_SWE_AGENT) for t in TASKS] + [("repair", t, ".") for t in REPAIR_TASKS]
+MAX_CONSECUTIVE_ERRORS = 5
+
+
+def _main10_path(model):
+    return os.path.join(RESULTS, f"main10-{model}.jsonl")
+
+
+def _load_jsonl(path):
+    if not os.path.exists(path):
+        return []
+    with open(path) as f:
+        return [json.loads(line) for line in f if line.strip()]
+
+
+def _wait_off_peak(provider, sleep=time.sleep):
+    """DeepSeek 高峰时段（北京时间工作日 9–12 点、14–18 点）先等着，不花双倍的钱。"""
+    import providers
+    if provider.off_peak is None:
+        return
+    announced = False
+    while providers.is_deepseek_peak():
+        if not announced:
+            print(f"\n[{datetime.now():%H:%M}] DeepSeek 高峰时段，暂停到非高峰再继续。", flush=True)
+            announced = True
+        sleep(60)
+
+
+def main10(model, reps=5, max_steps=15, seed=10):
+    import providers
+    provider = providers.get(model)
+    global WORK_DIR
+    WORK_DIR = os.path.join(RESULTS, "_work", model)
+    path = _main10_path(model)
+    done = {(r["arm"], r["task"], r["rep"]) for r in _load_jsonl(path)}
+    arms = dict(ARMS10)
+    arms["default#AA"] = dict(arms["default"])        # A/A 对照：和基线完全相同的配置
+    total = reps * len(TASKS10) * len(arms)
+    print(f"{model}：共 {total} 次，已完成 {len(done)} 次。", flush=True)
+
+    errors = 0
+    for rep in range(reps):
+        for kind, task, root in TASKS10:
+            order = list(arms.items())
+            random.Random(f"{seed}-{model}-{rep}-{task.id}").shuffle(order)   # 消掉顺序效应，且可复现
+            for arm, config in order:
+                if (arm, task.id, rep) in done:
+                    continue
+                _wait_off_peak(provider)
+                try:
+                    row = run_once(task, {**config, "PROVIDER": provider}, root, max_steps)
+                except (agent.BudgetExceeded, VerifierError):
+                    raise                    # 钱花完了或复验器坏了：都不能继续
+                except Exception as exc:     # 网络、超时等：这一格先空着，下次重启再补
+                    errors += 1
+                    print(f"\n✗ {arm} {task.id} 第{rep}轮：{type(exc).__name__}: {str(exc)[:200]}", flush=True)
+                    if errors >= MAX_CONSECUTIVE_ERRORS:
+                        raise RuntimeError(f"连续 {errors} 次出错，停下来检查") from exc
+                    continue
+                errors = 0
+                row.update(arm=arm, rep=rep, kind=kind, at=datetime.now().isoformat(timespec="seconds"))
+                row.pop("answer", None)
+                with open(path, "a") as f:
+                    f.write(json.dumps(row, ensure_ascii=False) + "\n")
+                done.add((arm, task.id, rep))
+                print(f"[{datetime.now():%H:%M}] {len(done):>3}/{total} {arm:<11} {task.id:<15} "
+                      f"{'对' if row['correct'] else '错'} {row['steps']:>2}步 ¥{row['cny']:.3f}  "
+                      f"累计 ¥{agent.spent_cny():.2f}", flush=True)
+    print(f"{model} 完成：{len(done)}/{total}", flush=True)
+
+
+def main10_report(models=None):
+    """每个模型、每类任务一张带 A/A 底噪的表。跨模型的汇总等数据齐了再写。"""
+    import providers
+    for model in models or providers.MAIN:
+        rows = _load_jsonl(_main10_path(model))
+        for kind in ("qa", "repair"):
+            sel = [r for r in rows if r.get("kind") == kind]
+            print(f"\n══ {model} · {'只读问答' if kind == 'qa' else '修 bug'} · {len(sel)} 次 ══")
+            report(sel, "default")
+
+
 if __name__ == "__main__":
     import sys
-    if len(sys.argv) >= 2 and sys.argv[1] == "pilot":
+    cmd = sys.argv[1] if len(sys.argv) >= 2 else ""
+    if cmd == "pilot":
         pilot(sys.argv[2:] or None)
+    elif cmd == "main10" and len(sys.argv) >= 3:
+        main10(sys.argv[2], reps=int(sys.argv[3]) if len(sys.argv) >= 4 else 5)
+    elif cmd == "main10-report":
+        main10_report(sys.argv[2:] or None)
     else:
-        print("用法：python3 evaluate.py pilot [模型名 ...]")
+        print("用法：python3 evaluate.py pilot [模型名 ...]\n"
+              "      python3 evaluate.py main10 <模型名> [轮数]\n"
+              "      python3 evaluate.py main10-report [模型名 ...]")

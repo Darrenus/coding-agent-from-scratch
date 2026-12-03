@@ -399,27 +399,42 @@ def _is_billing_error(status, text):
     return status in (400, 403, 429) and any(m in low for m in BILLING_MARKERS)
 
 
-_spent = None      # 账本总额的内存缓存；None 表示还没读过
+_spent = None      # 账本总额；None 表示还没读过（测试里置 None 等于从头重读）
+_ledger_offset = 0  # 账本已经读到第几个字节
 
 def spent_cny():
-    """账本里累计花了多少钱。"""
-    global _spent
+    """账本里累计花了多少钱。
+
+    每次都从上次读到的位置接着读新增的行，而不是只在进程启动时读一次：
+    主实验是 4 个进程同时跑、写同一个账本，只读一次的话每个进程只看得见
+    自己花的钱，¥200 的上限实际会变成 4 × ¥200。
+    只消费到最后一个换行符为止，别的进程写到一半的行留到下次再读。
+    """
+    global _spent, _ledger_offset
     if _spent is None:
-        _spent = 0.0
-        if LEDGER_PATH and os.path.exists(LEDGER_PATH):
-            with open(LEDGER_PATH) as f:
-                _spent = sum(json.loads(line)["cny"] for line in f if line.strip())
+        _spent, _ledger_offset = 0.0, 0
+    if LEDGER_PATH and os.path.exists(LEDGER_PATH):
+        with open(LEDGER_PATH, "rb") as f:
+            f.seek(_ledger_offset)
+            chunk = f.read()
+        end = chunk.rfind(b"\n") + 1
+        for line in chunk[:end].splitlines():
+            if line.strip():
+                _spent += json.loads(line)["cny"]
+        _ledger_offset += end
     return _spent
 
 
 def _record_spend(entry):
     global _spent
     spent_cny()
-    _spent += entry["cny"]
     if LEDGER_PATH:
         os.makedirs(os.path.dirname(LEDGER_PATH), exist_ok=True)
+        # 一行一次 write，配合追加模式，多个进程同时写也不会交错
         with open(LEDGER_PATH, "a") as f:
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    else:
+        _spent += entry["cny"]
 
 
 def call_model(messages, tools=None):
