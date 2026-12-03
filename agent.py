@@ -401,6 +401,8 @@ def _is_billing_error(status, text):
 
 _spent = None      # 账本总额；None 表示还没读过（测试里置 None 等于从头重读）
 _ledger_offset = 0  # 账本已经读到第几个字节
+_tokens_by_model = {}   # 每个模型累计用了多少 token（输入+输出），给「只许用免费额度」的模型用
+FREE_MARGIN = 0.9   # 免费额度只用到九成就停：一次请求可能有几万 token，平台的计数也未必和账本完全一致
 
 def spent_cny():
     """账本里累计花了多少钱。
@@ -410,9 +412,9 @@ def spent_cny():
     自己花的钱，¥200 的上限实际会变成 4 × ¥200。
     只消费到最后一个换行符为止，别的进程写到一半的行留到下次再读。
     """
-    global _spent, _ledger_offset
+    global _spent, _ledger_offset, _tokens_by_model
     if _spent is None:
-        _spent, _ledger_offset = 0.0, 0
+        _spent, _ledger_offset, _tokens_by_model = 0.0, 0, {}
     if LEDGER_PATH and os.path.exists(LEDGER_PATH):
         with open(LEDGER_PATH, "rb") as f:
             f.seek(_ledger_offset)
@@ -420,9 +422,24 @@ def spent_cny():
         end = chunk.rfind(b"\n") + 1
         for line in chunk[:end].splitlines():
             if line.strip():
-                _spent += json.loads(line)["cny"]
+                entry = json.loads(line)
+                _spent += entry["cny"]
+                _count_tokens(entry)
         _ledger_offset += end
     return _spent
+
+
+def _count_tokens(entry):
+    model = entry.get("model")
+    if model:
+        _tokens_by_model[model] = (_tokens_by_model.get(model, 0)
+                                   + (entry.get("prompt") or 0) + (entry.get("completion") or 0))
+
+
+def tokens_used(model):
+    """账本里这个模型累计用了多少 token（含其他进程写入的）。"""
+    spent_cny()
+    return _tokens_by_model.get(model, 0)
 
 
 def _record_spend(entry):
@@ -435,6 +452,7 @@ def _record_spend(entry):
             f.write(json.dumps(entry, ensure_ascii=False) + "\n")
     else:
         _spent += entry["cny"]
+        _count_tokens(entry)
 
 
 def call_model(messages, tools=None):
@@ -450,6 +468,12 @@ def call_model(messages, tools=None):
         raise BudgetExceeded(f"累计花费 ¥{spent_cny():.2f} 已到预算上限 ¥{BUDGET_CNY:.0f}，停止调用。")
 
     provider = PROVIDER
+    if provider.free_tokens is not None:
+        used = tokens_used(provider.name)
+        if used >= provider.free_tokens * FREE_MARGIN:
+            raise BudgetExceeded(
+                f"{provider.name} 只允许用免费额度（{provider.free_tokens:,} token，用到九成就停），"
+                f"账本里已用 {used:,}，停止调用。")
     payload = {"model": provider.model, "messages": messages}
     if tools:
         payload["tools"] = tools

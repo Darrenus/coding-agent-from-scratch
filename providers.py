@@ -29,6 +29,10 @@ class Provider(NamedTuple):
     price: Price                   # 高峰价（没有分时的厂商就是唯一价格）
     off_peak: Optional[Price] = None
     verified: bool = False         # 是否已经真实调通过一次（试跑后改成 True）
+    # None = 允许付费。整数 = 只许用平台赠送的这么多 token（输入+输出，按账本累计），
+    # 到了就由代码拒绝调用。不能只靠平台的「用完即停」：没有免费额度的模型根本没有这个开关，
+    # 而且开关要约 30 分钟才生效——2026-12-03 qwen-flash 就这样被扣了约 ¥0.8。
+    free_tokens: Optional[int] = None
 
 
 def _usd(miss, hit, out):
@@ -41,8 +45,8 @@ _ZHIPU = "https://open.bigmodel.cn/api/paas/v4"
 # 国际站的 key 只能打新加坡地址，打北京地址（dashscope.aliyuncs.com）会报 key 无效。
 _DASHSCOPE = "https://dashscope-intl.aliyuncs.com/compatible-mode/v1"
 
-# 主实验是 2×2：两家厂商 × 强弱两档。
-# 同一家内比较看「模型强弱」的影响，同一档跨家比较看「厂商」的影响，两个因素才分得开。
+# 同一家内比较（deepseek-flash 对 v4-pro）看「模型强弱」的影响，
+# 同一档跨家比较（三家的弱模型）看「厂商」的影响。
 PROVIDERS = {p.name: p for p in [
     # DeepSeek
     Provider("deepseek-flash", _DEEPSEEK, "deepseek-flash", "DEEPSEEK_API_KEY",
@@ -51,16 +55,18 @@ PROVIDERS = {p.name: p for p in [
              _usd(1.32, 0.044, 3.96), off_peak=_usd(0.66, 0.022, 1.98), verified=True),
     # 通义（Model Studio 新加坡地域，美元标价，≤256K 档；隐式缓存命中按输入价 20% 计）
     Provider("qwen-flash", _DASHSCOPE, "qwen-flash", "DASHSCOPE_API_KEY",
-             _usd(0.05, 0.01, 0.40), verified=True),
+             _usd(0.05, 0.01, 0.40), verified=True, free_tokens=0),      # 没有免费额度 → 不再调用
     # 价格页标了限时 8 折，这里按原价记——宁可高估
     Provider("qwen3.7-plus", _DASHSCOPE, "qwen3.7-plus", "DASHSCOPE_API_KEY",
-             _usd(0.40, 0.08, 1.60), verified=True),
-    # 备选，不进主实验：免费。2×2 里出现「弱模型上翻转」时，用它再验证一家
+             _usd(0.40, 0.08, 1.60), verified=True, free_tokens=1_000_000),
+    # 智谱：免费、不限总量（只限速）
     Provider("glm-4.7-flash", _ZHIPU, "glm-4.7-flash", "ZHIPU_API_KEY",
              Price(0, 0, 0)),
 ]}
 
-MAIN = ("deepseek-flash", "deepseek-v4-pro", "qwen-flash", "qwen3.7-plus")
+# 2026-12-03 调整：用户只允许阿里云用免费额度，通义强模型补不齐 180 次，
+# 改成「三家弱模型 + DeepSeek 强模型」。qwen-flash 保留已经跑完的约 3 轮数据。
+MAIN = ("deepseek-flash", "deepseek-v4-pro", "qwen-flash", "glm-4.7-flash")
 DEFAULT = "deepseek-flash"
 
 

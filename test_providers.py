@@ -28,6 +28,11 @@ def ok(usage):
     return FakeResponse(200, body={"choices": [{"message": {"content": "好"}}], "usage": usage})
 
 
+# qwen-flash 现在被标为「不许付费」，会被拒绝调用。测接口地址、计费这些逻辑时，
+# 用一个允许付费的副本，其余字段完全相同。
+QW_PAID = P.get("qwen-flash")._replace(free_tokens=None)
+
+
 class LedgerIsolation(unittest.TestCase):
     """每条测试一个临时账本，绝不碰真实账本。"""
 
@@ -123,7 +128,7 @@ class PricingTests(unittest.TestCase):
 
 class CallModelProviderTests(LedgerIsolation):
     def test_request_goes_to_the_selected_provider(self):
-        with mock.patch.object(A, "PROVIDER", P.get("qwen-flash")), \
+        with mock.patch.object(A, "PROVIDER", QW_PAID), \
              mock.patch.object(A.requests, "post", return_value=ok({"prompt_tokens": 10})) as post:
             A.call_model([])
         self.assertEqual(post.call_args.args[0],
@@ -134,7 +139,7 @@ class CallModelProviderTests(LedgerIsolation):
     def test_usage_is_normalized_and_billed(self):
         usage = {"prompt_tokens": 1_000_000, "completion_tokens": 0,
                  "prompt_tokens_details": {"cached_tokens": 1_000_000}}
-        with mock.patch.object(A, "PROVIDER", P.get("qwen-flash")), \
+        with mock.patch.object(A, "PROVIDER", QW_PAID), \
              mock.patch.object(A.requests, "post", return_value=ok(usage)):
             _, u = A.call_model([])
         self.assertEqual((u["prompt"], u["cached"]), (1_000_000, 1_000_000))
@@ -152,6 +157,48 @@ class CallModelProviderTests(LedgerIsolation):
             with self.assertRaises(RuntimeError) as ctx:
                 A.call_model([])
         self.assertIn("ZHIPU_API_KEY", str(ctx.exception))
+
+
+class FreeOnlyTests(LedgerIsolation):
+    def spend(self, model, tokens):
+        with open(A.LEDGER_PATH, "a") as f:
+            f.write(json.dumps({"model": model, "prompt": tokens, "completion": 0, "cny": 0}) + "\n")
+
+    def test_model_without_free_quota_is_never_called(self):
+        with mock.patch.object(A, "PROVIDER", P.get("qwen-flash")), \
+             mock.patch.object(A.requests, "post", side_effect=AssertionError("不该发请求")):
+            with self.assertRaises(A.BudgetExceeded):
+                A.call_model([])
+
+    def test_free_quota_model_stops_at_ninety_percent(self):
+        plus = P.get("qwen3.7-plus")
+        self.spend("qwen3.7-plus", 899_000)
+        usage = {"prompt_tokens": 500, "completion_tokens": 500}
+        with mock.patch.object(A, "PROVIDER", plus), \
+             mock.patch.object(A.requests, "post", return_value=ok(usage)):
+            A.call_model([])                               # 899,000 + 这次 → 正好 90 万
+        with mock.patch.object(A, "PROVIDER", plus), \
+             mock.patch.object(A.requests, "post", side_effect=AssertionError("不该发请求")):
+            with self.assertRaises(A.BudgetExceeded) as ctx:
+                A.call_model([])
+        self.assertIn("免费额度", str(ctx.exception))
+
+    def test_counts_tokens_written_by_other_processes(self):
+        self.spend("qwen3.7-plus", 950_000)
+        self.assertEqual(A.tokens_used("qwen3.7-plus"), 950_000)
+        self.assertEqual(A.tokens_used("deepseek-flash"), 0)
+
+    def test_paid_models_ignore_token_counts(self):
+        self.spend("deepseek-flash", 50_000_000)
+        with mock.patch.object(A, "PROVIDER", P.get("deepseek-flash")), \
+             mock.patch.object(A.requests, "post", return_value=ok({"prompt_tokens": 1})):
+            A.call_model([])
+
+    def test_current_lineup_matches_the_users_rule(self):
+        # 用户规定：阿里云只能用免费额度。通义的模型必须都有 free_tokens
+        for p in P.PROVIDERS.values():
+            if p.key_env == "DASHSCOPE_API_KEY":
+                self.assertIsNotNone(p.free_tokens, p.name)
 
 
 class BudgetTests(LedgerIsolation):
@@ -195,7 +242,7 @@ class BudgetTests(LedgerIsolation):
 
     def test_spend_persists_across_processes(self):
         # 预算是整个实验的上限：换一个进程（内存缓存清空）也要从账本里读回来
-        with mock.patch.object(A, "PROVIDER", P.get("qwen-flash")), \
+        with mock.patch.object(A, "PROVIDER", QW_PAID), \
              mock.patch.object(A.requests, "post", return_value=ok({"prompt_tokens": 1_000_000})):
             A.call_model([])
         A._spent = None
