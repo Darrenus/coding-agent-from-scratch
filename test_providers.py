@@ -1,4 +1,6 @@
 """多厂商接入、计费、预算上限和 harness 开关的测试。不联网，不花钱。"""
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -8,6 +10,7 @@ from unittest import mock
 
 import agent as A
 import editor
+import evaluate as E
 import providers as P
 
 
@@ -256,6 +259,49 @@ class KnobTests(unittest.TestCase):
         off = self.tools_sent(REPO_MAP=False)["messages"][1]["content"]
         self.assertIn("editor.py", on)
         self.assertNotIn("editor.py", off)
+
+
+    def test_sub_agent_follows_the_repo_map_switch(self):
+        # 子 agent 以前写死 repo_map=True：「关掉仓库地图」那一组会经它漏回来
+        seen = []
+
+        def fake(messages, tools=None):
+            seen.append(messages[1]["content"])
+            return {"content": "完成"}, {"prompt": 1, "cached": 0, "completion": 1, "cny": 0}
+
+        for switch in (True, False):
+            with mock.patch.object(A, "call_model", side_effect=fake), \
+                 mock.patch.object(A, "REPO_MAP", switch), \
+                 mock.patch.object(A, "_sub_usage", dict(A._sub_usage)), \
+                 mock.patch.object(A, "_depth", 0):
+                A.delegate("find_match 在 editor 里怎么定位")
+        self.assertIn("editor.py", seen[0])
+        self.assertNotIn("editor.py", seen[1])
+
+
+class SubCallsReportTests(unittest.TestCase):
+    def row(self, arm, sub_calls):
+        r = {m: 1.0 for m in E.METRICS}
+        r.update(arm=arm, correct=True, sub_calls=sub_calls)
+        return r
+
+    def report(self, rows):
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            E.report(rows, "base")
+        return buf.getvalue()
+
+    def test_sub_calls_uses_absolute_difference(self):
+        # 基线 0 次、某组平均 2 次：应报告「多 2 次/运行」，而不是一个荒谬的百分比
+        rows = [self.row("base", 0), self.row("base#AA", 0), self.row("knob", 2)]
+        line = next(l for l in self.report(rows).splitlines() if l.startswith("sub_calls"))
+        self.assertIn("2.00 ✓", line)
+        self.assertNotIn("%", line)
+
+    def test_equal_sub_calls_is_not_an_effect(self):
+        rows = [self.row("base", 1), self.row("base#AA", 1), self.row("knob", 1)]
+        line = next(l for l in self.report(rows).splitlines() if l.startswith("sub_calls"))
+        self.assertIn("0.00 ✗", line)
 
 
 class StrategyKnobTests(unittest.TestCase):

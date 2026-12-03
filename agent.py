@@ -298,9 +298,9 @@ def delegate(question):
 
     _depth += 1
     try:
+        # repo_map 跟随全局开关：写死 True 的话，「关掉仓库地图」那一组会经子 agent 漏回来
         out = run_agent(question, max_steps=SUB_AGENT_STEPS, verbose=False,
-                        approve=always_approve, repo_map=True,
-                        allowed_tools=READ_ONLY_TOOLS)
+                        approve=always_approve, allowed_tools=READ_ONLY_TOOLS)
     finally:
         _depth -= 1
 

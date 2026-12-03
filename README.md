@@ -6,7 +6,7 @@
 设计决定都要能说出理由。
 
 核心代码约 1,350 行、实验与评测约 600 行，七个工具（`read_file` / `list_files` /
-`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），92 个测试。
+`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），95 个测试。
 
 > 模块 0–9 已完成。下面写的每个数字都来自 `results/` 里的原始数据，可以自己重跑
 > 核对。**没有测过的东西不会写成结论**——包括三个「做了但结论是负面」的模块。

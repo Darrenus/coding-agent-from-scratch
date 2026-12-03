@@ -7,7 +7,7 @@ is hand-written, and every design decision has to come with a reason.
 
 ~1,350 lines of core code plus ~600 lines of experiments and evaluation. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-92 tests.
+95 tests.
 
 > Modules 0–9 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was

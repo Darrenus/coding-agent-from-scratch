@@ -160,8 +160,13 @@ def run_once(task, config, root, max_steps):
         "seconds": round(time.time() - started, 1),
         "tools": out["tools"], "exit_reason": out["exit_reason"], "answer": answer,
     }
-METRICS = ("finished", "steps", "chars", "prompt", "sub_prompt", "total_prompt", "uncached", "cny")
+# sub_calls = 每次运行派了几次子 agent。子 agent 不是被测的开关（6 组配置里都可用），
+# 记它是为了看出弱模型会不会滥用它——试跑里 qwen-flash 修 bug 时派了 4 次、全部白费。
+METRICS = ("finished", "steps", "chars", "prompt", "sub_prompt", "total_prompt", "uncached", "cny",
+           "sub_calls")
 RATE_METRICS = {"finished"}
+# 大多数运行是 0 次，相对变化没有意义，所以和比率一样用绝对差（单位：次/运行）
+COUNT_METRICS = {"sub_calls"}
 def run_suite(arms, tasks, repeats=3, max_steps=15, root=".", tag="eval"):
     """arms: {名字: 配置 dict}。基线（第一个）会被自动复制成 A/A 对照组。"""
     names = list(arms)
@@ -235,16 +240,22 @@ def report(rows, baseline):
     print(f"\n{'指标':<12}{'基线':>12}{'底噪':>8}" + "".join(f"{a:>14}" for a in others))
 
     for m in METRICS:
-        base = (agg[baseline][m] + agg[aa][m]) / 2 or 1
-        if m in RATE_METRICS:                    # 比率用绝对百分点，和下面的正确率一致
+        if m in RATE_METRICS or m in COUNT_METRICS:   # 比率和次数用绝对差
+            base = (agg[baseline][m] + agg[aa][m]) / 2
             floor = abs(agg[aa][m] - agg[baseline][m])
             effects = [abs(agg[a][m] - base) for a in others]
         else:                                    # 其余用相对变化
+            base = (agg[baseline][m] + agg[aa][m]) / 2 or 1
             floor = abs(agg[aa][m] - agg[baseline][m]) / base
             effects = [abs(agg[a][m] - base) / base for a in others]
-        cells = [f"{e:>11.0%} {'✓' if e > floor * 1.5 else '✗'}" for e in effects]
-        cell = f"{base:>12.0%}" if m in RATE_METRICS else f"{base:>12,.0f}"
-        print(f"{m:<12}{cell}{floor:>7.0%} " + "".join(f"{c:>14}" for c in cells))
+        fmt = "{:>11.2f}" if m in COUNT_METRICS else "{:>11.0%}"
+        cells = [f"{fmt.format(e)} {'✓' if e > floor * 1.5 else '✗'}" for e in effects]
+        if m in COUNT_METRICS:
+            cell, fl = f"{base:>12.2f}", f"{floor:>7.2f} "
+        else:
+            cell = f"{base:>12.0%}" if m in RATE_METRICS else f"{base:>12,.0f}"
+            fl = f"{floor:>7.0%} "
+        print(f"{m:<12}{cell}{fl}" + "".join(f"{c:>14}" for c in cells))
 
     # 正确率单独算：它是比率不是均值，底噪要用两条 A/A 的通过率之差
     def rate(a):
@@ -302,7 +313,7 @@ def pilot(models=None, max_steps=15):
                 cache = "未报告" if row["cache_unreported"] else f"{row['cached'] / max(row['prompt'], 1):.0%}"
                 print(f"{name:<20} {task.id:<14} {'对' if row['correct'] else '错'}  "
                       f"{row['steps']:>2} 步  输入 {row['prompt']:>7,}  缓存 {cache:>4}  "
-                      f"输出 {row['completion']:>6,}  ¥{row['cny']:.4f}  {row['exit_reason']}")
+                      f"输出 {row['completion']:>6,}  子agent {row['sub_calls']}  ¥{row['cny']:.4f}  {row['exit_reason']}")
     if rows:
         _save(rows, "pilot")
     print(f"账本累计花费：¥{agent.spent_cny():.2f} / 上限 ¥{agent.BUDGET_CNY:.0f}")
