@@ -177,6 +177,17 @@ class BootstrapTests(unittest.TestCase):
         self.assertAlmostEqual(E.median_ratio(E._by_task(a), E._by_task(b), "total_prompt"),
                                2 ** 0.5 - 1, delta=0.01)
 
+    def test_small_costs_are_not_flattened(self):
+        # 单次 ¥0.01 级别的花费：加 1 平滑会把 −20% 抹成 0%
+        b = [{"task": "q1", "cny": 0.010, "correct": True}] * 5
+        a = [{"task": "q1", "cny": 0.008, "correct": True}] * 5
+        self.assertAlmostEqual(E.median_ratio(E._by_task(a), E._by_task(b), "cny"), -0.2, delta=0.001)
+
+    def test_zero_counts_still_work(self):
+        b = [{"task": "q1", "sub_calls": 0}] * 5
+        a = [{"task": "q1", "sub_calls": 1}] * 5
+        self.assertAlmostEqual(E.median_ratio(E._by_task(a), E._by_task(b), "sub_calls"), 1.0)
+
     def test_resampling_keeps_task_mix(self):
         import random
         g = E._by_task(rows_of("q1", [1, 2, 3]) + rows_of("q2", [4, 5]))

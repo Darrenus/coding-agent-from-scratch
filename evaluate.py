@@ -83,6 +83,22 @@ BREADTH_TASKS = [
          require_all=True),
 ]
 
+# 留出验证题：只在第 3 周验证校准效果时用，校准探测时绝不能碰到。
+# 两道都先手工验证过题目本身是对的：答案在 environments/local.py 的 _check_finished；
+# library 夹具先写对、测试全过，再埋 5 个 bug（9 条测试挂 7 条）。
+HELDOUT_TASKS = [
+    Task("submit-check",
+         "mini-swe-agent 的 agent 是怎么判断任务已经提交完成的？给出负责检查的方法名。",
+         ("_check_finished",)),
+    Task("fix-library",
+         "test_library.py 有多条测试失败。逐个修复 library.py 里的 bug，每修一个就跑 "
+         "python3 -m unittest test_library 确认进展，直到全部通过。不要修改测试文件。",
+         ("", ),
+         fixture="library",
+         verify="python3 -m unittest test_library"),
+]
+
+
 def _apply(config):
     """把配置写进 agent 的全局开关，返回旧值用于还原。
 
@@ -396,20 +412,28 @@ def _wait_off_peak(provider, sleep=time.sleep):
 
 
 def main10(model, reps=5, max_steps=15, seed=10):
+    arms = dict(ARMS10)
+    arms["default#AA"] = dict(arms["default"])        # A/A 对照：和基线完全相同的配置
+    run_grid(model, arms, TASKS10, reps, _main10_path(model), max_steps, seed)
+
+
+def run_grid(model, arms, tasks, reps, path, max_steps=15, seed=10):
+    """跑「配置 × 题目 × 轮次」的每一格，结果逐行追加到 path。主实验、校准探测、留出验证共用。
+
+    可中断续跑（已有的格子跳过）、每个模型单独的工作区、出错的格子留空等下次补，
+    钱花完或复验器坏了就整体停下。
+    """
     import providers
     provider = providers.get(model)
     global WORK_DIR
     WORK_DIR = os.path.join(RESULTS, "_work", model)
-    path = _main10_path(model)
     done = {(r["arm"], r["task"], r["rep"]) for r in _load_jsonl(path)}
-    arms = dict(ARMS10)
-    arms["default#AA"] = dict(arms["default"])        # A/A 对照：和基线完全相同的配置
-    total = reps * len(TASKS10) * len(arms)
+    total = reps * len(tasks) * len(arms)
     print(f"{model}：共 {total} 次，已完成 {len(done)} 次。", flush=True)
 
     errors = 0
     for rep in range(reps):
-        for kind, task, root in TASKS10:
+        for kind, task, root in tasks:
             order = list(arms.items())
             random.Random(f"{seed}-{model}-{rep}-{task.id}").shuffle(order)   # 消掉顺序效应，且可复现
             for arm, config in order:
@@ -506,12 +530,13 @@ def median_ratio(arm, base, metric):
     """逐题取中位数之比，再跨题取几何平均，减 1。
 
     逐题比是因为各题 token 量级差好几倍，混在一起取中位数会在题目之间跳；
-    几何平均让每道题权重相同；+1 只为容忍 0（比如 sub_calls）。
+    几何平均让每道题权重相同。只有出现 0 时（比如 sub_calls）才给两边各加 1：
+    无条件加 1 会把单次只有 ¥0.01 的花费差异抹平成 0%。
     """
-    logs = [math.log((statistics.median(r[metric] for r in arm[t]) + 1) /
-                     (statistics.median(r[metric] for r in base[t]) + 1))
-            for t in arm if t in base]
-    return math.exp(statistics.mean(logs)) - 1
+    pairs = [(statistics.median(r[metric] for r in arm[t]), statistics.median(r[metric] for r in base[t]))
+             for t in arm if t in base]
+    shift = 1 if any(a <= 0 or b <= 0 for a, b in pairs) else 0
+    return math.exp(statistics.mean(math.log((a + shift) / (b + shift)) for a, b in pairs)) - 1
 
 
 def accuracy_diff(arm, base, metric=None):

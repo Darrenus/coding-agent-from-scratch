@@ -7,9 +7,9 @@ is hand-written, and every design decision has to come with a reason.
 
 ~1,350 lines of core code plus ~600 lines of experiments and evaluation. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-125 tests.
+140 tests.
 
-> Modules 0–9 are complete. Every number below comes from raw data committed under
+> Modules 0–10 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
 > measured** — including three modules whose findings turned out to be negative.
 
@@ -20,14 +20,14 @@ mkdir -p ~/.config/agent-from-scratch
 echo "DEEPSEEK_API_KEY=sk-..." > ~/.config/agent-from-scratch/env
 chmod 600 ~/.config/agent-from-scratch/env
 
-python3 -m unittest test_tools test_providers test_main10 -v  # no model calls, no cost
+python3 -m unittest test_tools test_providers test_main10 test_calibrate -v  # no model calls, no cost
 python3 agent.py                       # run one task
 python3 experiment.py 10               # run a controlled experiment
 ```
 
-**Switching models (module 10, in progress).** Supported models and their prices live in `providers.py`;
-all of them use the OpenAI-compatible API. The main experiment is 2 providers × 2 strength tiers = 4 models
-(`providers.MAIN`), with GLM-4.7-Flash as a free backup. Add `DASHSCOPE_API_KEY` / `ZHIPU_API_KEY` to the env file
+**Switching models (module 10).** Supported models and their prices live in `providers.py`;
+all of them use the OpenAI-compatible API. The main experiment uses 4 models
+(`providers.MAIN`): DeepSeek in two tiers + qwen-flash + glm-5.3-flash. Add `DASHSCOPE_API_KEY` / `ZHIPU_API_KEY` to the env file
 only for the providers you use:
 
 ```bash
@@ -36,6 +36,9 @@ python3 evaluate.py pilot                        # one pilot run per model that 
 python3 evaluate.py main10 qwen-flash            # main experiment: 180 runs per model, resumable
 python3 evaluate.py main10-report                # one noise-calibrated table per model and task type
 python3 evaluate.py main10-bootstrap             # cross-model: per-task medians + bootstrap 95% CIs, looks for flips
+python3 calibrate.py offline                     # simulate a short probe from main-experiment data (no cost)
+python3 calibrate.py probe <model>               # new model: run a real probe and save its calibrated config
+python3 calibrate.py validate <model>            # compare calibrated vs default config on held-out tasks
 ```
 
 Every call's cost is appended to `results/_ledger.jsonl` (not committed). Once the running total reaches
@@ -680,6 +683,70 @@ This is the fifth appearance of fail-closed in the project, and a new category �
 first four were "refuse when authorisation cannot be obtained", this one is **"do not
 report a number you could not measure"**.
 
+### Module 10: does the best configuration depend on the model? — the direction holds, the size moves
+
+**Question.** The most common interview question is "how is this different from Claude Code / Codex". Big-lab harnesses
+are hand-tuned by engineers for their own models. I wanted to know: is the same set of switches still best on a different
+model? If not, can the harness calibrate itself when a new model is plugged in?
+
+**Experiment.** 4 models (DeepSeek in two tiers + qwen-flash + glm-5.3-flash) × 6 configurations (default, each of 4
+switches turned off, and an A/A copy of the default) × 6 tasks (3 Q&A + 3 bug fixes) × 5 rounds = 180 runs per model
+(qwen-flash stopped at 110 because it may not exceed free quota). Qwen and GLM run **strictly on platform free quota**:
+each model has a `free_tokens` cap in `providers.py` and the code refuses calls at 90%. It does not rely on the platform's
+"stop when free quota runs out" switch — that switch does not exist for models without free quota and takes about
+30 minutes to apply, which is how qwen-flash once got charged ¥0.8.
+
+**A different comparison method.** The old rule "effect > A/A gap × 1.5" broke twice on this data: when two medians
+happened to be equal the noise floor was 0% and everything "passed"; GLM had 20 runaway runs out of 90 Q&A runs
+(over 4× the median, up to 140k tokens), pushing its mean-based floor to 76% so nothing passed. The new method is
+**per-task median ratios + a task-stratified bootstrap 95% interval**: every task weighs the same, runaway runs do
+not move a median, and an effect counts only if its interval excludes 0. Self-check: all 8 A/A intervals contain 0.
+
+**Result: no switch flips direction between models** (`python3 evaluate.py main10-bootstrap`). 6 of 32 cells exclude 0
+(about 1.6 would by chance), but all of them are "the size varies by model":
+
+| Switch turned off | Task | deepseek-flash | deepseek-v4-pro | qwen-flash | glm-5.3-flash |
+|---|---|---|---|---|---|
+| repo map | Q&A | −12% | **+45%** ✓ | **+149%** ✓ | +23% |
+| range reads | Q&A | +0% | **+34%** ✓ | +9% | +171% (interval −5% to +467%) |
+| short tool descriptions | Q&A | −15% | −20% | **−39%** ✓ | +11% |
+| short tool descriptions | bug fix | **−12%** ✓ | −61% (interval spans 0) | **−43%** ✓ | −10% |
+
+(Token change, per-task median; ✓ = 95% interval excludes 0. qwen-flash's bug-fix accuracy dropped significantly, by 39%,
+without the repo map.)
+
+The repo map is well worth it for v4-pro and qwen-flash (45%–149% more tokens without it) and has no measurable effect for
+deepseek-flash and GLM. The one candidate flip from a first look (bug fixes without the repo map: v4-pro +35%,
+deepseek-flash −13%) disappears under intervals — both span 0.
+
+**Self-calibration** (`calibrate.py`). The rule is fixed in advance: turning a switch off is adopted only if the token
+interval lies entirely below 0 and accuracy drops by no more than 5 points; otherwise the default stays. A short probe was
+simulated from the first 3 rounds of the main experiment, without the A/A arm (about half the cost):
+
+- **No switch was adopted for any of the 4 models**, matching the decision from the full data in 16/16 cases.
+- Where calibration actually earns its keep is **blocking**: short descriptions save qwen-flash 41% of tokens but cost
+  22% accuracy, and the rule rejected the change. Tuning on tokens alone would have called it an improvement.
+
+**Held-out validation.** Calibrating separately per task type (Q&A / bug fix) does adopt some switches, but the short probe
+and the full data disagree in 2 places. This variant was added after seeing results, so it only counts if it holds on
+**tasks calibration has never seen**. The held-out task is a new `fix-library`: written correct first with all tests passing,
+then seeded with 5 bugs. 10 runs per arm (`python3 calibrate.py validate-knobs`):
+
+| Model | Adopted | Who said adopt | Tokens (median, 95% interval) | Cost | Accuracy |
+|---|---|---|---|---|---|
+| deepseek-flash | short tool descriptions | full data (short probe said no) | −22% [−28%, +16%] | −11% [−19%, +10%] | 10/10 vs 10/10 |
+| deepseek-v4-pro | range reads off | short probe (full data said no) | −21% [−71%, +32%] | −2% [−37%, +27%] | 10/10 vs 10/10 |
+
+Neither is **worse than the default**, and both point estimates save about 20%, but both intervals span 0, so neither is
+**clearly better**. The plan's criterion for question 2 was "no worse than default, clearly better on at least one model":
+the first half holds, the second does not. With short descriptions, deepseek-flash's token use became much less variable
+(18k–68k by default, 44k–55k calibrated) — a lead worth following, but 10 runs are not enough to conclude anything.
+
+**Known limitations.** 5 runs per cell per task (about 3 for qwen-flash); bootstrap intervals are too narrow at this sample
+size, so a single ✓ proves little. Combinations of switches were not tested. Only three Chinese providers and 4 models.
+qwen-flash would adopt short descriptions for Q&A, but it has no free quota and may not be charged again, so it was not
+validated (GLM adopted nothing under either calibration, so there was nothing to validate).
+
 ## Problems hit and fixed
 
 | Problem | Root cause |
@@ -693,6 +760,8 @@ report a number you could not measure"**.
 | the README claimed rate limits and empty balance were told apart, but the code did not do it | a design was written up as if implemented; found while checking the README line by line against the code, then implemented with 6 unit tests (`CallModelRetryTests`) |
 | the sub-agent cost was written as "42% more" | the delegation arm was the denominator, giving "no delegation uses 42% less", which was then flipped into "delegation uses 42% more"; it is actually 71% more |
 | 12 experiment runs before noticing the described bug did not exist | the agent was asked to fix "percent == 100 is wrongly rejected" when the code was already correct. It correctly refused to fabricate a change, but one run burned 48k tokens searching. **A task set must be validated before use** — the contract is now pinned by `test_cart.py` |
+| all 4 deepseek-flash bug-fix switches "passed" on medians, because the noise floor was 0% | the noise was the gap between the default and A/A medians; when they happened to match it was 0%, times 1.5 is still 0, so any difference passed. Fix: bootstrap intervals, with an A/A self-check first |
+| the "cost" column in held-out validation was always 0% | adding 1 to both sides of the median ratio tolerates zero `sub_calls`, but a run costs only ¥0.01, so the +1 flattened the difference. Fix: smooth only when a zero appears |
 
 ## Design conventions
 
@@ -722,3 +791,4 @@ report a number you could not measure"**.
 - [x] Module 7 — unified evaluation harness with an automatic A/A baseline
 - [x] Module 8 — Reflexion: three fixture generations all failed to push the baseline below 100%; not measurable (see above)
 - [x] Module 9 — sub-agents: isolation works but the total bill is negative; the model never uses it voluntarily
+- [x] Module 10 — switching models and self-calibration: switch effects keep their direction across 4 models while the size varies; the calibration rule leaves the default alone on known models and blocked one change that saved tokens but cost accuracy
