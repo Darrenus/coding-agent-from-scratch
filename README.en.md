@@ -7,7 +7,7 @@ is hand-written, and every design decision has to come with a reason.
 
 ~1,350 lines of core code plus ~600 lines of experiments and evaluation. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-152 tests.
+153 tests.
 
 > Modules 0–10 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
@@ -755,8 +755,9 @@ Module 10's biggest limitation was having only 3 hand-written bug-fix tasks. [Ai
 is 225 Exercism exercises (C++ / Go / Java / JavaScript / Python / Rust) that Aider, Epoch AI and others use to compare models.
 Its format is almost the same as `fixtures/shop`, so the only addition is `polyglot.py`; the agent itself is unchanged.
 
-- **Same protocol as Aider**: the model sees the instructions and the file to complete, not the test source; it can only
-  read failure output via `run_tests`.
+- **Close to Aider's protocol, but more lenient**: the model sees the instructions and the file to complete, not the test
+  source; it can only read failure output via `run_tests`. Aider gives two tries (the second with the failure output);
+  here the agent can rerun tests freely within 20 steps, so the scores **are not comparable to Aider's leaderboard**.
 - **Anti-cheating**: every exercise keeps its reference answer in `.meta/`. The workspace gets only the files to complete;
   the bash sandbox makes the whole benchmark directory unreadable (checked: with the rule, `cat` on the reference answer
   returns Operation not permitted; without it the answer is readable); tests always run from the original copy in a temp
@@ -769,6 +770,27 @@ Its format is almost the same as `fixtures/shop`, so the only addition is `polyg
   installed, and the code has a slot for them.
 - The exercises are not copied into this repository (the benchmark repository has no LICENSE file); the code references
   `reference/polyglot-benchmark` at pinned commit `7e0611e`.
+
+**Results** (default config, 1 run per exercise, at most 20 steps; scored only by whether the original tests pass):
+
+| Model | Python 34 | Go 36 | C++ 24 | Total | Median tokens per exercise | Total cost |
+|---|---|---|---|---|---|---|
+| deepseek-flash | 34 | 36 | 24 | **94/94** | 30.5k | ¥1.91 |
+| deepseek-v4-pro | 34 | 36 | 23 | **93/94** | 40.6k | ¥10.21 |
+
+- **Accuracy does not separate the two models.** The only miss is v4-pro on `cpp/spiral-matrix`: it used all 20 steps and
+  left code that segfaults when n=0 (empty matrix). That is a real error, not a harness problem (flash solved the same
+  exercise in 17 steps).
+- **The difference is cost: v4-pro costs 5.3× as much and uses about 33% more tokens per exercise.** On these 94
+  exercises the cheap model is enough. This points the same way as module 10: once a model gets most tasks right, the
+  thing worth comparing is what it costs to get them right.
+- flash hit the 20-step limit twice with the tests already passing (`go/beer-song`, `python/scale-generator`): the code
+  was right but it never called `finish`; scoring by tests counts them as correct. The most expensive exercises took
+  260–300k tokens, 7–9× the median; the long tail comes from repeated test-and-edit loops.
+- **Limitations**: 1 run per exercise, so any single pass or fail can be luck; only Python / Go / C++ are covered, and the
+  three languages without a toolchain here include parts of the benchmark widely seen as harder; Exercism exercises have
+  been public for years and are likely in the models' training data. Both runs together cost ¥12.1 (paid from the
+  DeepSeek balance; no free quota used).
 
 ## Problems hit and fixed
 
