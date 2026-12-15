@@ -146,6 +146,19 @@ def prepare_workspace(ex, dest):
     return dest
 
 
+def bash_env(ex, workspace):
+    """agent 在沙箱里自己编译时需要的环境变量。
+
+    沙箱只许写工作区，而 Go 默认把编译缓存放在 ~/Library/Caches/go-build：
+    试跑时 agent 每次 go build 都报 operation not permitted，Go 题的 token 是 Python 题的 5 倍。
+    这是 harness 的毛病，不该算到模型头上，所以把缓存挪进工作区（跑测试时只拷答案文件，不受影响）。
+    """
+    if ex.lang == "go":
+        return {"GOCACHE": os.path.join(workspace, ".gocache"), "GOFLAGS": "-mod=mod",
+                "GOTOOLCHAIN": "local"}
+    return {}
+
+
 class Result(NamedTuple):
     passed: bool
     ran: int                # 跑了几条测试（编译失败时为 0，这是 agent 的错，不是复验器的错）

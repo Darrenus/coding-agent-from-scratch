@@ -112,6 +112,18 @@ class RunOnceTests(unittest.TestCase):
         self.assertEqual(A.DENY_READ, [])
 
 
+@unittest.skipUnless(HAVE and shutil.which("go") and shutil.which("sandbox-exec"), "需要 Go 和 macOS 沙箱")
+class GoInSandboxTests(unittest.TestCase):
+    def test_agent_can_build_go_inside_the_sandbox(self):
+        ex = P.get("go/beer-song")
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = os.path.realpath(P.prepare_workspace(ex, os.path.join(tmp, "ws")))
+            with mock.patch.object(A, "WORKSPACE", ws), mock.patch.object(A, "DENY_READ", [P.ROOT]), \
+                    mock.patch.object(A, "BASH_ENV", P.bash_env(ex, ws)):
+                out = A.bash("go build ./... && echo BUILD_OK")
+        self.assertIn("BUILD_OK", out)
+
+
 class BashDenyReadTests(unittest.TestCase):
     def test_extra_deny_paths_reach_the_sandbox(self):
         with mock.patch.object(A, "DENY_READ", ["/secret/answers"]), \

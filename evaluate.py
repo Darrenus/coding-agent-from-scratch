@@ -186,7 +186,7 @@ def run_once(task, config, root, max_steps):
     workspace = _prepare_workspace(task, root)
     agent.WORKSPACE = os.path.realpath(workspace)
     old_hidden = agent.HIDDEN_TESTS
-    old_runner, old_deny = agent.TEST_RUNNER, agent.DENY_READ
+    old_runner, old_deny, old_env = agent.TEST_RUNNER, agent.DENY_READ, agent.BASH_ENV
     agent.HIDDEN_TESTS = (os.path.join(FIXTURES, task.hidden_tests)
         if task.hidden_tests else None)
     if task.polyglot:
@@ -194,6 +194,7 @@ def run_once(task, config, root, max_steps):
         ex = _polyglot_exercise(task)
         agent.TEST_RUNNER = lambda ws: polyglot.summarize(polyglot.run_tests(ex, ws))
         agent.DENY_READ = [polyglot.ROOT]     # 评测集里有参考答案和测试源码，bash 不许读
+        agent.BASH_ENV = polyglot.bash_env(ex, agent.WORKSPACE)
     started = time.time()
     try:
         model = agent.PROVIDER.name           # 在还原配置之前记下，arm 可能换了模型
@@ -202,7 +203,7 @@ def run_once(task, config, root, max_steps):
     finally:
         _apply(old)
         agent.HIDDEN_TESTS = old_hidden
-        agent.TEST_RUNNER, agent.DENY_READ = old_runner, old_deny
+        agent.TEST_RUNNER, agent.DENY_READ, agent.BASH_ENV = old_runner, old_deny, old_env
     verified = _verify(task, workspace)
     answer = out["answer"] or ""
     if verified is not None:

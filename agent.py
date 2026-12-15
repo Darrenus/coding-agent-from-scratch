@@ -36,6 +36,7 @@ MAX_DELEGATE_DEPTH = 1
 HIDDEN_TESTS = None      # 工作区之外的测试目录；None 表示没有隐藏测试
 TEST_RUNNER = None       # 可替代 HIDDEN_TESTS：函数(工作区) -> 测试结果文本；Polyglot 等多语言题用
 DENY_READ = []           # bash 沙箱额外禁止读取的目录（比如评测集里放参考答案的地方）
+BASH_ENV = {}            # bash 额外的环境变量（比如把 Go 的编译缓存挪进工作区，沙箱外的缓存目录写不了）
 
 _depth = 0
 _sub_usage = {"calls": 0, "steps": 0, "prompt": 0, "cached": 0, "completion": 0, "cny": 0.0}
@@ -261,6 +262,7 @@ def bash(command):
         proc = subprocess.run(
             argv, cwd=WORKSPACE, capture_output=True, text=True,
             timeout=BASH_TIMEOUT, stdin=subprocess.DEVNULL,
+            env=dict(os.environ, **BASH_ENV) if BASH_ENV else None,
         )
     except subprocess.TimeoutExpired:
         return f"错误：命令超过 {BASH_TIMEOUT} 秒仍未结束，已终止。"
