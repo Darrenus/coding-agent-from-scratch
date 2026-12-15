@@ -7,7 +7,7 @@ is hand-written, and every design decision has to come with a reason.
 
 ~1,350 lines of core code plus ~600 lines of experiments and evaluation. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-140 tests.
+152 tests.
 
 > Modules 0–10 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
@@ -20,7 +20,7 @@ mkdir -p ~/.config/agent-from-scratch
 echo "DEEPSEEK_API_KEY=sk-..." > ~/.config/agent-from-scratch/env
 chmod 600 ~/.config/agent-from-scratch/env
 
-python3 -m unittest test_tools test_providers test_main10 test_calibrate -v  # no model calls, no cost
+python3 -m unittest test_tools test_providers test_main10 test_calibrate test_polyglot -v  # no model calls, no cost
 python3 agent.py                       # run one task
 python3 experiment.py 10               # run a controlled experiment
 ```
@@ -39,6 +39,8 @@ python3 evaluate.py main10-bootstrap             # cross-model: per-task medians
 python3 calibrate.py offline                     # simulate a short probe from main-experiment data (no cost)
 python3 calibrate.py probe <model>               # new model: run a real probe and save its calibrated config
 python3 calibrate.py validate <model>            # compare calibrated vs default config on held-out tasks
+python3 polyglot.py                              # self-check Aider Polyglot tasks: stub fails, reference passes
+python3 evaluate.py polyglot <model> [lang,...]  # run Polyglot tasks with the default config
 ```
 
 Every call's cost is appended to `results/_ledger.jsonl` (not committed). Once the running total reaches
@@ -746,6 +748,27 @@ the first half holds, the second does not. With short descriptions, deepseek-fla
 size, so a single ✓ proves little. Combinations of switches were not tested. Only three Chinese providers and 4 models.
 qwen-flash would adopt short descriptions for Q&A, but it has no free quota and may not be charged again, so it was not
 validated (GLM adopted nothing under either calibration, so there was nothing to validate).
+
+### Plugging in Aider Polyglot: a public benchmark for the "too few tasks" problem
+
+Module 10's biggest limitation was having only 3 hand-written bug-fix tasks. [Aider Polyglot](https://aider.chat/2024/12/21/polyglot.html)
+is 225 Exercism exercises (C++ / Go / Java / JavaScript / Python / Rust) that Aider, Epoch AI and others use to compare models.
+Its format is almost the same as `fixtures/shop`, so the only addition is `polyglot.py`; the agent itself is unchanged.
+
+- **Same protocol as Aider**: the model sees the instructions and the file to complete, not the test source; it can only
+  read failure output via `run_tests`.
+- **Anti-cheating**: every exercise keeps its reference answer in `.meta/`. The workspace gets only the files to complete;
+  the bash sandbox makes the whole benchmark directory unreadable (checked: with the rule, `cat` on the reference answer
+  returns Operation not permitted; without it the answer is readable); tests always run from the original copy in a temp
+  directory, so fake test files in the workspace do nothing.
+- **Tasks validated first** (`python3 polyglot.py`): the stub must fail and the reference answer must pass. 5 of the 99
+  exercises runnable here failed and are excluded with reasons: `go/counter` is a deprecated exercise with no tests,
+  `go/ledger` and `go/markdown` are refactoring exercises (they pass untouched), and two C++ exercises need Boost, which is
+  not installed. **94 usable: Python 34, Go 36, C++ 24.**
+- JavaScript / Java / Rust (126 exercises) need npm packages, Gradle or a Rust toolchain; per project rules nothing was
+  installed, and the code has a slot for them.
+- The exercises are not copied into this repository (the benchmark repository has no LICENSE file); the code references
+  `reference/polyglot-benchmark` at pinned commit `7e0611e`.
 
 ## Problems hit and fixed
 

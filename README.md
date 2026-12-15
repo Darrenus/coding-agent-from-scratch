@@ -6,7 +6,7 @@
 设计决定都要能说出理由。
 
 核心代码约 1,350 行、实验与评测约 600 行，七个工具（`read_file` / `list_files` /
-`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），140 个测试。
+`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），152 个测试。
 
 > 模块 0–10 已完成。下面写的每个数字都来自 `results/` 里的原始数据，可以自己重跑
 > 核对。**没有测过的东西不会写成结论**——包括三个「做了但结论是负面」的模块。
@@ -18,7 +18,7 @@ mkdir -p ~/.config/agent-from-scratch
 echo "DEEPSEEK_API_KEY=sk-..." > ~/.config/agent-from-scratch/env
 chmod 600 ~/.config/agent-from-scratch/env
 
-python3 -m unittest test_tools test_providers test_main10 test_calibrate -v  # 不调模型，不花钱
+python3 -m unittest test_tools test_providers test_main10 test_calibrate test_polyglot -v  # 不调模型，不花钱
 python3 agent.py                       # 跑一次任务
 python3 experiment.py 10               # 跑对照实验
 ```
@@ -36,6 +36,8 @@ python3 evaluate.py main10-bootstrap             # 跨模型：逐题中位数 +
 python3 calibrate.py offline                     # 用主实验数据模拟一轮短探测，看校准会采纳哪些开关（不花钱）
 python3 calibrate.py probe <模型>                 # 新模型：真跑一轮探测并存下校准配置
 python3 calibrate.py validate <模型>              # 留出题上比较校准配置和默认配置
+python3 polyglot.py                              # 自检 Aider Polyglot 题：原始文件不过、参考答案能过
+python3 evaluate.py polyglot <模型> [语言,...]     # 用默认配置跑 Polyglot 题
 ```
 
 每次调用的花费追加记到 `results/_ledger.jsonl`（不提交），累计达到 `BUDGET_CNY`（默认 ¥200）后，
@@ -617,6 +619,22 @@ deepseek-flash 换简短描述后 token 的波动明显变小（默认 1.8 万�
 
 **已知局限。** 每格每题 5 次（qwen-flash 约 3 次），自助法在这么小的样本上区间偏窄，单独一格 ✓ 不足为凭；
 4 个开关的组合效应没测；只有三家国产厂商、4 个模型；qwen-flash 在问答上会采纳简短描述，但它没有免费额度、不许再付费，所以没做留出验证（GLM 两种校准方式都没采纳任何开关，无需验证）。
+
+### 接入 Aider Polyglot：用公开评测集补「题太少」
+
+模块 10 最大的局限是修 bug 题只有 3 道自己写的。[Aider Polyglot](https://aider.chat/2024/12/21/polyglot.html)
+是 225 道 Exercism 编程练习（C++ / Go / Java / JavaScript / Python / Rust），Aider、Epoch AI 等用它比较模型；
+格式和 `fixtures/shop` 几乎一样，所以只加了一个 `polyglot.py`，agent 主体没改。
+
+- **跑法和 Aider 一致**：模型看得到题目说明和待补全的文件，看不到测试源码，只能用 `run_tests` 看失败信息。
+- **防作弊**：每道题的 `.meta/` 里放着参考答案。工作区只复制待补全的文件；bash 沙箱把整个评测集目录设为不可读
+  （实测：有禁令时 `cat` 参考答案返回 Operation not permitted，去掉禁令就能读到）；测试每次在临时目录里用原版跑，
+  agent 在工作区伪造测试文件也没用。
+- **先验证题目本身**（`python3 polyglot.py`）：原始文件必须不过、换上参考答案必须能过。本机能跑的 99 道里有 5 道不合格，
+  排除并写明原因：`go/counter` 是没有测试的废弃题，`go/ledger`、`go/markdown` 是重构题（什么都不改就全过），
+  两道 C++ 题依赖没装的 Boost。剩下 **94 道可用：Python 34、Go 36、C++ 24**。
+- JavaScript / Java / Rust 共 126 道需要先装 npm 依赖、Gradle 或 Rust 工具链，按项目约定没装，代码里留了位置。
+- 题目不复制进本仓库（评测集仓库没有 LICENSE 文件），只引用 `reference/polyglot-benchmark` 的固定提交 `7e0611e`。
 
 ## 踩过并修掉的问题
 

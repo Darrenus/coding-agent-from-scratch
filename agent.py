@@ -34,6 +34,8 @@ READ_ONLY_TOOLS = {"read_file", "list_files", "grep"}
 SUB_AGENT_STEPS = 8
 MAX_DELEGATE_DEPTH = 1
 HIDDEN_TESTS = None      # 工作区之外的测试目录；None 表示没有隐藏测试
+TEST_RUNNER = None       # 可替代 HIDDEN_TESTS：函数(工作区) -> 测试结果文本；Polyglot 等多语言题用
+DENY_READ = []           # bash 沙箱额外禁止读取的目录（比如评测集里放参考答案的地方）
 
 _depth = 0
 _sub_usage = {"calls": 0, "steps": 0, "prompt": 0, "cached": 0, "completion": 0, "cny": 0.0}
@@ -248,7 +250,7 @@ def edit_file(path, old_str, new_str):
 def bash(command):
     """在沙箱里执行命令。沙箱不可用时拒绝执行。"""
     argv = sandbox.wrap(command, WORKSPACE,
-        deny_read=[HIDDEN_TESTS] if HIDDEN_TESTS else [])
+        deny_read=([HIDDEN_TESTS] if HIDDEN_TESTS else []) + list(DENY_READ))
     if argv is None:
         if REQUIRE_SANDBOX:
             return ("错误：当前平台没有可用的沙箱，已拒绝执行命令。"
@@ -322,6 +324,8 @@ def delegate(question):
 )
 def run_tests():
     """在沙箱外运行工作区之外的测试，只回传结果摘要，不回传源码。"""
+    if TEST_RUNNER:
+        return TEST_RUNNER(WORKSPACE)
     if not HIDDEN_TESTS:
         return "错误：当前没有配置隐藏测试套件。"
 

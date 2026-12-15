@@ -31,6 +31,7 @@ class Task(NamedTuple):
     verify: str = ""       # 跑完后用来独立复验的命令，空表示不复验
     require_all: bool = False
     hidden_tests: str = ""      # fixtures/ 下的测试目录名；非空则启用隐藏测试
+    polyglot: str = ""          # Aider Polyglot 的练习 id（如 python/affine-cipher）；非空则由 polyglot.py 出题和复验
 
 TASKS = [
     Task("docker-image",
@@ -114,8 +115,25 @@ def _apply(config):
 WORK_DIR = os.path.join(RESULTS, "_work")    # 并行跑多个模型时，每个进程要各用一个
 
 
+def polyglot_tasks(langs=None):
+    """Aider Polyglot 的题，转成本项目的 Task。默认只要本机能跑、且题目本身可判分的。"""
+    import polyglot
+    langs = langs or polyglot.available_langs()
+    return [Task(ex.id, polyglot.prompt(ex), ("",), polyglot=ex.id)
+            for ex in polyglot.load(langs) if ex.id not in polyglot.EXCLUDED]
+
+
+def _polyglot_exercise(task):
+    import polyglot
+    return polyglot.get(task.polyglot)
+
+
 def _prepare_workspace(task, root):
-    """只读任务直接用 root；修复任务复制一份干净夹具。"""
+    """只读任务直接用 root；修复任务复制一份干净夹具；Polyglot 题只复制待补全的文件。"""
+    if task.polyglot:
+        import polyglot
+        return polyglot.prepare_workspace(_polyglot_exercise(task),
+                                          os.path.join(WORK_DIR, "polyglot", task.polyglot))
     if not task.fixture:
         return root
     work = os.path.join(WORK_DIR, task.fixture)
@@ -139,6 +157,12 @@ def _verify(task, workspace):
     import re
     import subprocess
     import sys
+    if task.polyglot:
+        import polyglot
+        try:
+            return polyglot.run_tests(_polyglot_exercise(task), workspace).passed
+        except RuntimeError as exc:          # 缺工具链之类：复验器坏了，不是 agent 答错
+            raise VerifierError(f"{task.id} 的复验跑不起来：{exc}") from exc
     if task.hidden_tests:
         hidden = os.path.join(FIXTURES, task.hidden_tests)
         cmd = [sys.executable, "-m", "unittest", "discover", "-s", hidden, "-t", hidden]
@@ -162,8 +186,14 @@ def run_once(task, config, root, max_steps):
     workspace = _prepare_workspace(task, root)
     agent.WORKSPACE = os.path.realpath(workspace)
     old_hidden = agent.HIDDEN_TESTS
+    old_runner, old_deny = agent.TEST_RUNNER, agent.DENY_READ
     agent.HIDDEN_TESTS = (os.path.join(FIXTURES, task.hidden_tests)
         if task.hidden_tests else None)
+    if task.polyglot:
+        import polyglot
+        ex = _polyglot_exercise(task)
+        agent.TEST_RUNNER = lambda ws: polyglot.summarize(polyglot.run_tests(ex, ws))
+        agent.DENY_READ = [polyglot.ROOT]     # 评测集里有参考答案和测试源码，bash 不许读
     started = time.time()
     try:
         model = agent.PROVIDER.name           # 在还原配置之前记下，arm 可能换了模型
@@ -172,6 +202,7 @@ def run_once(task, config, root, max_steps):
     finally:
         _apply(old)
         agent.HIDDEN_TESTS = old_hidden
+        agent.TEST_RUNNER, agent.DENY_READ = old_runner, old_deny
     verified = _verify(task, workspace)
     answer = out["answer"] or ""
     if verified is not None:
@@ -610,6 +641,37 @@ def main10_bootstrap(models=None, metric="total_prompt", n=2000):
           "\n每格每题只有 5 次（qwen-flash 约 3 次），区间偏窄，单独一格 ✓ 不足为凭。")
 
 
+# ── Aider Polyglot：多语言编辑题，补「修 bug 题太少」的短板 ─────────────────
+
+def _polyglot_path(model, tag=""):
+    return os.path.join(RESULTS, f"polyglot-{model}{'-' + tag if tag else ''}.jsonl")
+
+
+def run_polyglot(model, langs=None, reps=1, limit=None, max_steps=20, tag=""):
+    """默认配置跑 Polyglot 题。limit：每种语言只取前几道（试跑估成本用）。"""
+    tasks = polyglot_tasks(langs)
+    if limit:
+        per = {}
+        tasks = [t for t in tasks if per.setdefault(t.id.split("/")[0], []).append(t) or
+                 len(per[t.id.split("/")[0]]) <= limit]
+    grid = [("polyglot", t, ".") for t in tasks]
+    run_grid(model, {"default": {}}, grid, reps, _polyglot_path(model, tag), max_steps)
+    polyglot_report(model, tag)
+
+
+def polyglot_report(model, tag=""):
+    rows = _load_jsonl(_polyglot_path(model, tag))
+    if not rows:
+        return
+    print(f"\n{model} · Polyglot · {len(rows)} 次")
+    for lang in sorted({r["task"].split("/")[0] for r in rows}):
+        sel = [r for r in rows if r["task"].startswith(lang + "/")]
+        tok = statistics.median(r["total_prompt"] for r in sel)
+        print(f"  {lang:<8} 答对 {sum(r['correct'] for r in sel):>3}/{len(sel):<3} "
+              f"中位数 {tok:>8,.0f} token   平均 {statistics.mean(r['steps'] for r in sel):4.1f} 步   "
+              f"合计 ¥{sum(r['cny'] for r in sel):.3f}")
+
+
 if __name__ == "__main__":
     import sys
     cmd = sys.argv[1] if len(sys.argv) >= 2 else ""
@@ -621,6 +683,12 @@ if __name__ == "__main__":
         main10_report(sys.argv[2:] or None)
     elif cmd == "main10-summary":
         main10_summary(sys.argv[2:] or None)
+    elif cmd == "polyglot" and len(sys.argv) >= 3:      # polyglot <模型> [语言,语言] [每种语言前几道]
+        run_polyglot(sys.argv[2], sys.argv[3].split(",") if len(sys.argv) >= 4 and sys.argv[3] != "all" else None,
+                     limit=int(sys.argv[4]) if len(sys.argv) >= 5 else None,
+                     tag="pilot" if len(sys.argv) >= 5 else "")
+    elif cmd == "polyglot-report" and len(sys.argv) >= 3:
+        polyglot_report(sys.argv[2], sys.argv[3] if len(sys.argv) >= 4 else "")
     elif cmd == "main10-bootstrap":
         main10_bootstrap(sys.argv[2:] or None)
     else:
