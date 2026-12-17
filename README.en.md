@@ -9,7 +9,7 @@ is hand-written, and every design decision has to come with a reason.
 
 ~1,350 lines of core code plus ~600 lines of experiments and evaluation. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-153 tests.
+163 tests.
 
 > Modules 0–10 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
@@ -47,7 +47,9 @@ python3 calibrate.py offline                     # simulate a short probe from m
 python3 calibrate.py probe <model>               # new model: run a real probe and save its calibrated config
 python3 calibrate.py validate <model>            # compare calibrated vs default config on held-out tasks
 python3 polyglot.py                              # self-check Aider Polyglot tasks: stub fails, reference passes
-python3 evaluate.py polyglot <model> [lang,...]  # run Polyglot tasks with the default config
+python3 evaluate.py polyglot <model> [lang,...]  # run Polyglot tasks with the default config (agent protocol)
+python3 evaluate.py polyglot <model> all --aider # run with Aider's two-try protocol
+python3 evaluate.py polyglot-report <model> [aider] # per-language summary
 ```
 
 Every call's cost is appended to `results/_ledger.jsonl` (not committed). Once the running total reaches
@@ -762,13 +764,21 @@ Module 10's biggest limitation was having only 3 hand-written bug-fix tasks. [Ai
 is 225 Exercism exercises (C++ / Go / Java / JavaScript / Python / Rust) that Aider, Epoch AI and others use to compare models.
 Its format is almost the same as `fixtures/shop`, so the only addition is `polyglot.py`; the agent itself is unchanged.
 
-- **Close to Aider's protocol, but more lenient**: the model sees the instructions and the file to complete, not the test
-  source; it can only read failure output via `run_tests`. Aider gives two tries (the second with the failure output);
-  here the agent can rerun tests freely within 20 steps, so the scores **are not comparable to Aider's leaderboard**.
+- **Two protocols**:
+  - **Agent protocol** (default): the model sees the instructions and the files to complete, not the test source; within
+    20 steps it can call `run_tests` as often as it likes to read failure output. More lenient than Aider, so the scores
+    **are not comparable to Aider's leaderboard**.
+  - **Aider protocol** (`--aider`): follows Aider's `benchmark.py`. The prompt includes the file contents; the only tools
+    are read, search and edit (no commands, no running tests). After the edit the harness runs the tests; on failure the
+    error output (up to 20k characters) is appended to the same conversation for one more try, 2 tries in total. Still
+    not identical to Aider: within a try the agent can read and edit over several steps, the prompts are in Chinese,
+    and only Python / Go / C++ run here. So these numbers are a reference, not a leaderboard entry.
 - **Anti-cheating**: every exercise keeps its reference answer in `.meta/`. The workspace gets only the files to complete;
   the bash sandbox makes the whole benchmark directory unreadable (checked: with the rule, `cat` on the reference answer
   returns Operation not permitted; without it the answer is readable); tests always run from the original copy in a temp
-  directory, so fake test files in the workspace do nothing.
+  directory, so fake test files in the workspace do nothing. Go exercise folders also hold test data such as
+  `cases_test.go`; any file ending in `_test.go` is now left out (a leak found only after the first runs; see
+  "Problems hit and fixed").
 - **Tasks validated first** (`python3 polyglot.py`): the stub must fail and the reference answer must pass. 5 of the 99
   exercises runnable here failed and are excluded with reasons: `go/counter` is a deprecated exercise with no tests,
   `go/ledger` and `go/markdown` are refactoring exercises (they pass untouched), and two C++ exercises need Boost, which is
@@ -778,25 +788,45 @@ Its format is almost the same as `fixtures/shop`, so the only addition is `polyg
 - The exercises are not copied into this repository (the benchmark repository has no LICENSE file); the code references
   `reference/polyglot-benchmark` at pinned commit `7e0611e`.
 
-**Results** (default config, 1 run per exercise, at most 20 steps; scored only by whether the original tests pass):
+**Results** (default config, 1 run per exercise, at most 20 steps per try; scored only by whether the original tests pass):
 
-| Model | Python 34 | Go 36 | C++ 24 | Total | Median tokens per exercise | Total cost |
+| Model | Protocol | Python 34 | Go 36 | C++ 24 | Total | Passed on first try | Median tokens per exercise | Total cost |
+|---|---|---|---|---|---|---|---|---|
+| deepseek-flash | agent | 34 | 36 | 24 | **94/94** | — | 30.8k | ¥2.13 |
+| deepseek-v4-pro | agent | 34 | 33 | 23 | **90/94** | — | 40.6k | ¥11.17 |
+| deepseek-flash | Aider | 34 | 33 | 23 | **90/94** | 56 | 55.0k | ¥4.74 |
+| deepseek-v4-pro | Aider | 32 | 18/21 | not run | **50/55** | 34 | 70.1k | ¥18.29 |
+
+v4-pro's Aider run reached exercise 55 when the DeepSeek balance ran out (HTTP 402); by design the harness stopped after
+5 consecutive errors. The remaining 39 (Go 15, C++ 24) will run after a top-up; finished cells are skipped. To compare
+fairly, the table below uses only the 55 exercises all four runs share (Python 34 + Go 21):
+
+| Same 55 exercises | Agent: correct | Cost | Aider: first try | Aider: after 2 tries | Cost | Median output tokens (Aider) |
 |---|---|---|---|---|---|---|
-| deepseek-flash | 34 | 36 | 24 | **94/94** | 30.5k | ¥1.91 |
-| deepseek-v4-pro | 34 | 36 | 23 | **93/94** | 40.6k | ¥10.21 |
+| deepseek-flash | 55 | ¥1.20 | 30 | 53 | ¥2.39 | 5.2k |
+| deepseek-v4-pro | 54 | ¥6.11 | 34 | 50 | ¥18.29 | 14.8k |
 
-- **Accuracy does not separate the two models.** The only miss is v4-pro on `cpp/spiral-matrix`: it used all 20 steps and
-  left code that segfaults when n=0 (empty matrix). That is a real error, not a harness problem (flash solved the same
-  exercise in 17 steps).
-- **The difference is cost: v4-pro costs 5.3× as much and uses about 33% more tokens per exercise.** On these 94
-  exercises the cheap model is enough. This points the same way as module 10: once a model gets most tasks right, the
-  thing worth comparing is what it costs to get them right.
-- flash hit the 20-step limit twice with the tests already passing (`go/beer-song`, `python/scale-generator`): the code
-  was right but it never called `finish`; scoring by tests counts them as correct. The most expensive exercises took
-  260–300k tokens, 7–9× the median; the long tail comes from repeated test-and-edit loops.
+- **Accuracy still does not separate the two models.** Under the Aider protocol v4-pro passes 4 more on the first try but
+  3 fewer after two; with 1 run per exercise, gaps this small are within chance.
+- **Cost does.** On the same 55 exercises v4-pro costs 7.7× as much as flash under the Aider protocol, with nearly 3× the
+  output tokens per exercise (it thinks and writes more); under the agent protocol the gap is 5.1×. On these
+  exercises the cheap model is enough.
+- **Seeing test errors matters more than switching models.** On the first try alone flash passes 56/94 (60%); one more
+  try with the error output brings it to 90/94; the agent protocol, which lets it rerun tests freely, gets 94/94.
+- **The Aider protocol costs more** (2.2× for flash, 3× for v4-pro on the shared exercises): file contents and full error
+  output sit in the conversation, and every later step carries that long context.
+- **Effect of the Go test-data leak**: before the fix both models scored 19/19 on the 19 affected Go exercises. Rerun on
+  clean workspaces, flash still scores 19/19 and v4-pro 16/19 (`go/bowling`, `go/robot-simulator`, `go/two-bucket`, all
+  out of steps). With 1 run per exercise we can't tell missing test data from chance, but the old score was inflated.
+  The old rows are kept in `results/polyglot-*-leaky-go.jsonl`.
+- v4-pro's C++ miss under the agent protocol, `cpp/spiral-matrix`, used all 20 steps and left code that segfaults when
+  n=0 (empty matrix): a real error (flash solved it in 17 steps). flash hit the 20-step limit 4 times with the tests
+  already passing; it never called `finish`, and scoring by tests counts those as correct. The most expensive exercises
+  took about 400k tokens (flash) and 660k (v4-pro), over ten times the median; the long tail comes from repeated
+  test-and-edit loops.
 - **Limitations**: 1 run per exercise, so any single pass or fail can be luck; only Python / Go / C++ are covered, and the
   three languages without a toolchain here include parts of the benchmark widely seen as harder; Exercism exercises have
-  been public for years and are likely in the models' training data. Both runs together cost ¥12.1 (paid from the
+  been public for years and are likely in the models' training data. All four runs cost ¥36.3 together (paid from the
   DeepSeek balance; no free quota used).
 
 ## Problems hit and fixed
@@ -813,6 +843,9 @@ Its format is almost the same as `fixtures/shop`, so the only addition is `polyg
 | the sub-agent cost was written as "42% more" | the delegation arm was the denominator, giving "no delegation uses 42% less", which was then flipped into "delegation uses 42% more"; it is actually 71% more |
 | 12 experiment runs before noticing the described bug did not exist | the agent was asked to fix "percent == 100 is wrongly rejected" when the code was already correct. It correctly refused to fabricate a change, but one run burned 48k tokens searching. **A task set must be validated before use** — the contract is now pinned by `test_cart.py` |
 | all 4 deepseek-flash bug-fix switches "passed" on medians, because the noise floor was 0% | the noise was the gap between the default and A/A medians; when they happened to match it was 0%, times 1.5 is still 0, so any difference passed. Fix: bootstrap intervals, with an A/A self-check first |
+| Polyglot Go exercises let the agent read expected outputs | the workspace skipped only the benchmark's declared test files; Go test data such as `cases_test.go` is listed as "editor" in `config.json`, so it was copied in for 19 exercises. No traces were kept, so we can't tell whether the agent read them. Fix: skip every file ending in `_test.go` + regression tests; both models reran all affected exercises |
+| first CI run: 6 errors, 1 failure | tests depended on this machine: they read the real key file and assumed pip's user directory existed. Fix: mock `load_key`, create the directory first. GitHub's macOS runners also went unassigned for 15 minutes twice, so Linux now runs on every push and macOS on demand plus weekly |
+| a queued job waited forever | it waited with `pgrep -f "<command>"`, but the waiting script's own command line contains that text, so it waited on itself. Fix: wait on the process ID |
 | the "cost" column in held-out validation was always 0% | adding 1 to both sides of the median ratio tolerates zero `sub_calls`, but a run costs only ¥0.01, so the +1 flattened the difference. Fix: smooth only when a zero appears |
 
 ## Design conventions

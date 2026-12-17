@@ -501,7 +501,8 @@ def run_grid(model, arms, tasks, reps, path, max_steps=15, seed=10, protocol="ag
     provider = providers.get(model)
     global WORK_DIR
     WORK_DIR = os.path.join(RESULTS, "_work", model)
-    done = {(r["arm"], r["task"], r["rep"]) for r in _load_jsonl(path)}
+    ids = {task.id for _, task, _ in tasks}
+    done = {(r["arm"], r["task"], r["rep"]) for r in _load_jsonl(path) if r["task"] in ids}   # 只数这次要跑的题
     total = reps * len(tasks) * len(arms)
     print(f"{model}：共 {total} 次，已完成 {len(done)} 次。", flush=True)
 
