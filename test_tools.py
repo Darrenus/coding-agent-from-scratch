@@ -253,7 +253,8 @@ class CallModelRetryTests(unittest.TestCase):
         from unittest import mock
         import agent as A
         with mock.patch.object(A.requests, "post", side_effect=responses) as post, \
-             mock.patch.object(A.time, "sleep") as sleep:
+             mock.patch.object(A.time, "sleep") as sleep, \
+             mock.patch.object(A, "load_key", return_value="test-key"):   # 不依赖本机的 key 文件（CI 上没有）
             try:
                 return A.call_model([]), post.call_count, [c.args[0] for c in sleep.call_args_list]
             except A.ModelCallError as exc:

@@ -70,6 +70,9 @@ class EscapeTests(unittest.TestCase):
         """真实事故复现：agent 曾经自己 pip install --user 装包到用户环境。"""
         user_site = self.run_in_sandbox(
             "python3 -c \"import site; print(site.getusersitepackages())\"").strip().splitlines()[-1]
+        # 前提：目录得先存在，否则 touch 报的是「没有这个目录」，测不到沙箱。
+        # 本机早就有这个目录；CI 的新机器上没有（第一次跑 CI 就是这样挂的）。
+        os.makedirs(user_site, exist_ok=True)
         out = self.run_in_sandbox(f"touch {shlex.quote(user_site)}/sbx_probe.py")
         self.assertIn("not permitted", out.lower())
 
