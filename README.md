@@ -26,7 +26,8 @@ python3 agent.py                       # 跑一次任务
 python3 experiment.py 10               # 跑对照实验
 ```
 
-> 每次推送，GitHub Actions 都会在 macOS 上自动跑这 153 个离线测试（`.github/workflows/tests.yml`）。
+> 每次推送，GitHub Actions 都会在 Linux 上自动跑这些离线测试（`.github/workflows/tests.yml`）；Linux 没有 Seatbelt，
+> 沙箱测试会跳过。完整的沙箱测试在 macOS 上跑（`macos.yml`），因为 GitHub 的 macOS 机器常排不上队，改为手动触发加每周一次。
 
 **换模型（模块 10）。** 支持的模型和单价写在 `providers.py`，都走 OpenAI 兼容接口。
 主实验用 4 个模型（`providers.MAIN`）：DeepSeek 强弱两档 + qwen-flash + glm-5.3-flash。

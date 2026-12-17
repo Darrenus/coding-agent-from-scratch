@@ -28,7 +28,9 @@ python3 agent.py                       # run one task
 python3 experiment.py 10               # run a controlled experiment
 ```
 
-> On every push, GitHub Actions runs these 153 offline tests on macOS (`.github/workflows/tests.yml`).
+> On every push, GitHub Actions runs these offline tests on Linux (`.github/workflows/tests.yml`); Linux has no Seatbelt,
+> so the sandbox tests skip there. The full sandbox tests run on macOS (`macos.yml`), on manual trigger plus once a
+> week, because GitHub's macOS runners often can't be acquired.
 
 **Switching models (module 10).** Supported models and their prices live in `providers.py`;
 all of them use the OpenAI-compatible API. The main experiment uses 4 models

@@ -1,0 +1,41 @@
+name: macos-sandbox
+
+# GitHub 的 macOS 机器经常排不上队（12-17 两次等了 15 分钟都没分到机器），
+# 所以不挂在每次推送上：手动触发，外加每周一跑一次。
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 3 * * 1"
+
+jobs:
+  offline-tests:
+    # macOS：跑全部测试，包括 Seatbelt 沙箱的逃逸测试
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+
+      # 两个参考仓库不进本仓库，放在仓库的上一级目录，钉在固定提交
+      - name: Fetch reference repos
+        run: |
+          mkdir -p ../reference
+          git clone -q https://github.com/SWE-agent/mini-swe-agent.git ../reference/mini-swe-agent
+          git -C ../reference/mini-swe-agent checkout -q 25941c89cfbc91eb40b3f8756348c91d9977d57e
+          git clone -q https://github.com/Aider-AI/polyglot-benchmark.git ../reference/polyglot-benchmark
+          git -C ../reference/polyglot-benchmark checkout -q 7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f
+
+      # 不调模型、不需要 API key
+      - name: Run offline tests
+        run: python -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot -v
