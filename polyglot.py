@@ -126,8 +126,48 @@ def prompt(ex):
             f"直到全部通过。不要改函数名、类名和文件名。")
 
 
+# Aider 跑法（照 Aider 的 benchmark/benchmark.py 和 prompts.py）：模型拿到题目说明和要改的文件，
+# 不能执行任何命令（Aider 设了 suggest_shell_commands=False）；改完由评测程序跑测试，
+# 没过就把完整报错发回去，再给一次机会，一共两次。
+AIDER_TRIES = 2
+AIDER_TOOLS = {"read_file", "list_files", "grep", "edit_file"}     # 没有 bash、run_tests、delegate
+
+
+def aider_prompt(ex):
+    """题目说明 + Aider 的 instructions_addendum（译成中文）+ 文件当前内容（Aider 会把文件放进对话）。"""
+    intro = ""
+    p = os.path.join(ex.path, ".docs", "introduction.md")
+    if os.path.exists(p):                        # Aider 会把 introduction.md 放在说明前面
+        with open(p) as f:
+            intro = f.read().strip() + "\n\n"
+    files = " ".join(ex.solution)
+    contents = []
+    for rel in ex.solution:
+        with open(os.path.join(ex.path, rel)) as f:
+            contents.append(f"{rel}\n```\n{f.read()}\n```")
+    return (f"{intro}{ex.instructions}\n\n####\n\n"
+            f"请根据上面的说明修改这些文件：{files}\n"
+            f"不要改已有函数或类的名字，单元测试等其他代码可能会引用它们。\n"
+            f"只用标准库，不要安装任何包。\n\n"
+            f"文件当前的内容：\n\n" + "\n\n".join(contents))
+
+
+def aider_retry_prompt(ex, result):
+    """第二次机会：测试报错 + Aider 的 test_failures（译成中文）。Aider 发的是完整报错，这里截到 2 万字符。"""
+    files = " ".join(ex.solution)
+    return (f"{summarize(result, limit=20000)}\n\n####\n\n"
+            f"上面是测试报错。\n测试是对的，不要试图修改测试。\n"
+            f"修改 {files} 来解决这些错误。")
+
+
 def prepare_workspace(ex, dest):
-    """工作区 = 练习目录减去测试、参考答案和文档。"""
+    """工作区 = 练习目录减去测试、参考答案和文档。
+
+    「测试」不只是 config.json 里列出的 test 文件：Go 练习常把测试用例表放在 cases_test.go，
+    config 里把它列为 editor（给学员看的只读文件），有的还有没列出的 *_step2_test.go、bonus_test.go。
+    这些都带着期望输出，一律去掉（12-17 才发现，见 README）。同样列为 editor 的 common.go、
+    interface.go 等是解答要用的类型定义，必须留着，否则编译不过。
+    """
     shutil.rmtree(dest, ignore_errors=True)
     tests = {os.path.normpath(t) for t in ex.tests}
 
@@ -136,7 +176,7 @@ def prepare_workspace(ex, dest):
         drop = set()
         for n in names:
             r = os.path.normpath(os.path.join(rel, n))
-            if (rel == "." and n in HIDDEN) or r in tests:
+            if (rel == "." and n in HIDDEN) or r in tests or n.endswith("_test.go"):
                 drop.add(n)
         return drop
 

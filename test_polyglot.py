@@ -112,6 +112,96 @@ class RunOnceTests(unittest.TestCase):
         self.assertEqual(A.DENY_READ, [])
 
 
+@unittest.skipUnless(HAVE, "本机没有 reference/polyglot-benchmark")
+class GoTestDataTests(unittest.TestCase):
+    """Go 的测试用例表（cases_test.go 等）带着期望输出，不能留在工作区；类型定义文件必须留着。"""
+
+    def files(self, exercise_id):
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = P.prepare_workspace(P.get(exercise_id), os.path.join(tmp, "ws"))
+            return {os.path.relpath(os.path.join(r, f), ws) for r, _, fs in os.walk(ws) for f in fs}
+
+    def test_no_go_test_files_in_any_workspace(self):
+        for ex in P.load(["go"]):
+            with self.subTest(ex.id):
+                self.assertFalse([f for f in self.files(ex.id) if f.endswith("_test.go")])
+
+    def test_editor_test_data_removed(self):
+        self.assertNotIn("cases_test.go", self.files("go/alphametics"))
+        left = self.files("go/robot-simulator")
+        self.assertNotIn("robot_simulator_step2_test.go", left)
+        self.assertIn("defs.go", left)                          # 类型定义留着
+
+    def test_shared_type_files_kept(self):
+        self.assertIn("common.go", self.files("go/error-handling"))
+        self.assertIn("interfaces.go", self.files("go/react"))
+
+
+@unittest.skipUnless(HAVE, "本机没有 reference/polyglot-benchmark")
+class AiderProtocolTests(unittest.TestCase):
+    """Aider 跑法：不能执行命令，评测程序跑测试，失败把报错接在同一段对话后面再给一次机会。"""
+
+    def setUp(self):
+        self.task = next(t for t in E.polyglot_tasks(["python"], "aider") if t.id == "python/affine-cipher")
+        self.ex = P.get(self.task.polyglot)
+        self.calls = []
+
+    def fake(self, solve_on):
+        """第 solve_on 次被调用时抄参考答案，之前的调用什么都不改。"""
+        def agent(prompt, **kw):
+            self.calls.append({"prompt": prompt, **kw})
+            if len(self.calls) == solve_on:
+                shutil.copy(os.path.join(self.ex.path, ".meta", "example.py"),
+                            os.path.join(A.WORKSPACE, "affine_cipher.py"))
+            history = kw.get("history") or []
+            return {"answer": "改好了", "exit_reason": "finished", "steps": 3, "prompt": 100,
+                    "cached": 40, "completion": 10, "cny": 0.01, "tools": ["edit_file"],
+                    "messages": history + [{"role": "user", "content": prompt},
+                                           {"role": "assistant", "content": f"第{len(self.calls)}次"}]}
+        return agent
+
+    def run_task(self, solve_on):
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.object(E, "WORK_DIR", tmp), \
+                mock.patch.object(A, "run_agent", side_effect=self.fake(solve_on)):
+            return E.run_once(self.task, {}, ".", 20, protocol="aider")
+
+    def test_prompt_follows_aider(self):
+        self.assertIn("affine_cipher.py", self.task.prompt)
+        self.assertIn("不要改已有函数或类的名字", self.task.prompt)
+        self.assertIn("def encode", self.task.prompt)            # 文件内容直接放进对话
+        self.assertNotIn("run_tests", self.task.prompt)
+
+    def test_no_execution_tools(self):
+        self.run_task(solve_on=1)
+        tools = self.calls[0]["allowed_tools"]
+        self.assertEqual(tools, P.AIDER_TOOLS)
+        self.assertFalse(tools & {"bash", "run_tests", "delegate"})
+
+    def test_pass_on_first_try_stops(self):
+        row = self.run_task(solve_on=1)
+        self.assertEqual(len(self.calls), 1)
+        self.assertEqual(row["tests_outcomes"], [True])
+        self.assertTrue(row["correct"])
+
+    def test_second_try_gets_errors_in_same_conversation(self):
+        row = self.run_task(solve_on=2)
+        self.assertEqual(len(self.calls), 2)
+        second = self.calls[1]
+        self.assertIn("测试是对的，不要试图修改测试", second["prompt"])
+        self.assertIn("没有通过", second["prompt"])                # 带着真实的测试报错
+        self.assertEqual(second["history"][-1]["content"], "第1次")  # 接着第一次的对话
+        self.assertEqual(row["tests_outcomes"], [False, True])
+        self.assertTrue(row["correct"])
+        self.assertEqual(row["steps"], 6)                          # 两次机会的用量加总
+        self.assertAlmostEqual(row["cny"], 0.02)
+
+    def test_two_failures_is_wrong_and_no_third_try(self):
+        row = self.run_task(solve_on=99)
+        self.assertEqual(len(self.calls), P.AIDER_TRIES)
+        self.assertEqual(row["tests_outcomes"], [False, False])
+        self.assertFalse(row["correct"])
+
+
 @unittest.skipUnless(HAVE and shutil.which("go") and shutil.which("sandbox-exec"), "需要 Go 和 macOS 沙箱")
 class GoInSandboxTests(unittest.TestCase):
     def test_agent_can_build_go_inside_the_sandbox(self):

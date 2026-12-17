@@ -592,8 +592,13 @@ def _with_short_description(schema):
     return dict(schema, function=fn)
 
 
-def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, allowed_tools=None):
-    """跑一个任务。返回答案、用量，以及完整的调用轨迹。repo_map=None 表示跟随全局开关 REPO_MAP。"""
+def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, allowed_tools=None,
+              history=None):
+    """跑一个任务。返回答案、用量，以及完整的调用轨迹。repo_map=None 表示跟随全局开关 REPO_MAP。
+
+    history：上一次 run_agent 返回的 messages。给了就接着那段对话往下说（task 作为新的一条
+    用户消息），不再重新生成 repo map。Aider 跑法的第二次机会用它。
+    """
     approve = approve or interactive_approve
     if repo_map is None:
         repo_map = REPO_MAP
@@ -606,17 +611,18 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
     elif TOOL_DESC != "detailed":
         raise ValueError(f"TOOL_DESC 只能是 detailed 或 short，收到 {TOOL_DESC!r}")
     user_content = task
-    if repo_map:
+    if repo_map and history is None:
         mapping = build_repo_map(task)
         if mapping:
             user_content = f"{mapping}\n\n（以上是自动生成的参考，不保证完整。）\n\n任务：{task}"
     if _depth == 0:
         for key in _sub_usage:
             _sub_usage[key] = 0
-    messages = [
-        {"role": "system", "content": SYSTEM_PROMPT},
-        {"role": "user", "content": user_content},
-    ]
+    if history is None:
+        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+    else:
+        messages = list(history)
+    messages.append({"role": "user", "content": user_content})
     totals = {"steps": 0, "prompt": 0, "completion": 0, "cached": 0, "retries": 0,
               "cny": 0.0, "cache_unreported": 0}
     trace = []

@@ -305,5 +305,29 @@ class RepoMapSeedTests(unittest.TestCase):
         import agent as A
         self.assertIn("editor.py", A.build_repo_map("find_match 在 editor 里怎么定位"))
 
+class RunAgentHistoryTests(unittest.TestCase):
+    """run_agent(history=...) 接着上一段对话继续：不重复 system prompt，新任务作为一条用户消息。"""
+
+    def test_continues_conversation(self):
+        from unittest import mock
+        import agent as A
+        seen = []
+
+        def fake_call(messages, tools):
+            seen.append(list(messages))
+            return {"role": "assistant", "content": "好"}, {"prompt": 1, "completion": 1, "cached": 0}
+
+        with mock.patch.object(A, "call_model", side_effect=fake_call), \
+             mock.patch.object(A, "build_repo_map", side_effect=AssertionError("不该再生成 repo map")):
+            first = A.run_agent("第一个任务", verbose=False, repo_map=False)
+            A.run_agent("测试报错……", verbose=False, repo_map=True, history=first["messages"])
+        msgs = seen[1]
+        self.assertEqual(sum(m["role"] == "system" for m in msgs), 1)
+        self.assertEqual(msgs[1]["content"], "第一个任务")
+        self.assertEqual(msgs[2]["content"], "好")
+        self.assertEqual(msgs[-1], {"role": "user", "content": "测试报错……"})
+        self.assertEqual(len(first["messages"]), 3)             # 没有改动上一次返回的列表
+
+
 if __name__ == "__main__":
     unittest.main()

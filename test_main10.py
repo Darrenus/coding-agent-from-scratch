@@ -14,7 +14,7 @@ import evaluate as E
 import providers as P
 
 
-def fake_row(task, config, root, max_steps):
+def fake_row(task, config, root, max_steps, protocol="agent"):
     return {"task": task.id, "model": config["PROVIDER"].name, "correct": True, "finished": 1,
             "steps": 3, "prompt": 100, "cached": 0, "completion": 10, "cny": 0.001,
             "sub_calls": 0, "answer": "很长的答案"}
@@ -88,7 +88,7 @@ class Main10Tests(unittest.TestCase):
     def test_each_model_gets_its_own_workspace(self):
         seen = {}
 
-        def record(task, config, root, max_steps):
+        def record(task, config, root, max_steps, protocol="agent"):
             seen[config["PROVIDER"].name] = E.WORK_DIR
             return fake_row(task, config, root, max_steps)
 
@@ -108,7 +108,7 @@ class Main10Tests(unittest.TestCase):
     def test_arm_config_is_passed_with_the_provider(self):
         configs = []
 
-        def record(task, config, root, max_steps):
+        def record(task, config, root, max_steps, protocol="agent"):
             configs.append(config)
             return fake_row(task, config, root, max_steps)
 

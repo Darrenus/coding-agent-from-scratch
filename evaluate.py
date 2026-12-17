@@ -115,11 +115,15 @@ def _apply(config):
 WORK_DIR = os.path.join(RESULTS, "_work")    # 并行跑多个模型时，每个进程要各用一个
 
 
-def polyglot_tasks(langs=None):
-    """Aider Polyglot 的题，转成本项目的 Task。默认只要本机能跑、且题目本身可判分的。"""
+def polyglot_tasks(langs=None, protocol="agent"):
+    """Aider Polyglot 的题，转成本项目的 Task。默认只要本机能跑、且题目本身可判分的。
+
+    protocol："agent" = 本项目的跑法（可以反复 run_tests）；"aider" = Aider 的两次机会跑法。
+    """
     import polyglot
     langs = langs or polyglot.available_langs()
-    return [Task(ex.id, polyglot.prompt(ex), ("",), polyglot=ex.id)
+    make = polyglot.aider_prompt if protocol == "aider" else polyglot.prompt
+    return [Task(ex.id, make(ex), ("",), polyglot=ex.id)
             for ex in polyglot.load(langs) if ex.id not in polyglot.EXCLUDED]
 
 
@@ -181,7 +185,40 @@ def _verify(task, workspace):
     return proc.returncode == 0
 
 
-def run_once(task, config, root, max_steps):
+_SUMMED = ("steps", "prompt", "completion", "cached", "retries", "cny", "cache_unreported",
+           "sub_calls", "sub_steps", "sub_prompt", "sub_completion", "sub_cached", "sub_cny")
+
+
+def _aider_tries(task, ex, workspace, max_steps):
+    """Aider 跑法：最多两次机会，每次之间由评测程序跑测试，失败就把报错接在同一段对话后面。
+
+    每一次机会内部 agent 仍可以走多步（读文件、改文件），但不能执行任何命令，
+    所以一次机会里拿不到任何运行反馈——这一点和 Aider 一样。max_steps 按每次机会算。
+    """
+    import polyglot
+    outs, outcomes, history, message = [], [], None, task.prompt
+    for _ in range(polyglot.AIDER_TRIES):
+        out = agent.run_agent(message, max_steps=max_steps, verbose=False, approve=agent.always_approve,
+                              allowed_tools=polyglot.AIDER_TOOLS, history=history)
+        outs.append(out)
+        try:
+            result = polyglot.run_tests(ex, workspace)
+        except RuntimeError as exc:
+            raise VerifierError(str(exc)) from exc
+        outcomes.append(result.passed)
+        if result.passed:
+            break
+        history = out["messages"]
+        message = polyglot.aider_retry_prompt(ex, result)
+    merged = dict(outs[-1])
+    for key in _SUMMED:
+        merged[key] = sum(o.get(key, 0) for o in outs)
+    merged["tools"] = [t for o in outs for t in o.get("tools", [])]
+    merged["tests_outcomes"] = outcomes
+    return merged
+
+
+def run_once(task, config, root, max_steps, protocol="agent"):
     old = _apply(config)
     workspace = _prepare_workspace(task, root)
     agent.WORKSPACE = os.path.realpath(workspace)
@@ -198,8 +235,11 @@ def run_once(task, config, root, max_steps):
     started = time.time()
     try:
         model = agent.PROVIDER.name           # 在还原配置之前记下，arm 可能换了模型
-        out = agent.run_agent(task.prompt, max_steps=max_steps, verbose=False,
-                              approve=agent.always_approve)
+        if task.polyglot and protocol == "aider":
+            out = _aider_tries(task, ex, agent.WORKSPACE, max_steps)
+        else:
+            out = agent.run_agent(task.prompt, max_steps=max_steps, verbose=False,
+                                  approve=agent.always_approve)
     finally:
         _apply(old)
         agent.HIDDEN_TESTS = old_hidden
@@ -232,6 +272,8 @@ def run_once(task, config, root, max_steps):
         "chars": sum(context.profile(out["messages"]).values()),
         "seconds": round(time.time() - started, 1),
         "tools": out["tools"], "exit_reason": out["exit_reason"], "answer": answer,
+        # Aider 跑法才有：每次机会之后测试过没过，比如 [False, True] = 第二次才过
+        **({"tests_outcomes": out["tests_outcomes"]} if "tests_outcomes" in out else {}),
     }
 # sub_calls = 每次运行派了几次子 agent。子 agent 不是被测的开关（6 组配置里都可用），
 # 记它是为了看出弱模型会不会滥用它——试跑里 qwen-flash 修 bug 时派了 4 次、全部白费。
@@ -449,7 +491,7 @@ def main10(model, reps=5, max_steps=15, seed=10):
     run_grid(model, arms, TASKS10, reps, _main10_path(model), max_steps, seed)
 
 
-def run_grid(model, arms, tasks, reps, path, max_steps=15, seed=10):
+def run_grid(model, arms, tasks, reps, path, max_steps=15, seed=10, protocol="agent"):
     """跑「配置 × 题目 × 轮次」的每一格，结果逐行追加到 path。主实验、校准探测、留出验证共用。
 
     可中断续跑（已有的格子跳过）、每个模型单独的工作区、出错的格子留空等下次补，
@@ -473,7 +515,7 @@ def run_grid(model, arms, tasks, reps, path, max_steps=15, seed=10):
                     continue
                 _wait_off_peak(provider)
                 try:
-                    row = run_once(task, {**config, "PROVIDER": provider}, root, max_steps)
+                    row = run_once(task, {**config, "PROVIDER": provider}, root, max_steps, protocol)
                 except (agent.BudgetExceeded, VerifierError):
                     raise                    # 钱花完了或复验器坏了：都不能继续
                 except Exception as exc:     # 网络、超时等：这一格先空着，下次重启再补
@@ -648,15 +690,18 @@ def _polyglot_path(model, tag=""):
     return os.path.join(RESULTS, f"polyglot-{model}{'-' + tag if tag else ''}.jsonl")
 
 
-def run_polyglot(model, langs=None, reps=1, limit=None, max_steps=20, tag=""):
-    """默认配置跑 Polyglot 题。limit：每种语言只取前几道（试跑估成本用）。"""
-    tasks = polyglot_tasks(langs)
+def run_polyglot(model, langs=None, reps=1, limit=None, max_steps=20, tag="", protocol="agent"):
+    """默认配置跑 Polyglot 题。limit：每种语言只取前几道（试跑估成本用）。
+
+    protocol="aider" 时 max_steps 按每次机会算（两次机会，每次最多 max_steps 步）。
+    """
+    tasks = polyglot_tasks(langs, protocol)
     if limit:
         per = {}
         tasks = [t for t in tasks if per.setdefault(t.id.split("/")[0], []).append(t) or
                  len(per[t.id.split("/")[0]]) <= limit]
     grid = [("polyglot", t, ".") for t in tasks]
-    run_grid(model, {"default": {}}, grid, reps, _polyglot_path(model, tag), max_steps)
+    run_grid(model, {"default": {}}, grid, reps, _polyglot_path(model, tag), max_steps, protocol=protocol)
     polyglot_report(model, tag)
 
 
@@ -668,7 +713,9 @@ def polyglot_report(model, tag=""):
     for lang in sorted({r["task"].split("/")[0] for r in rows}):
         sel = [r for r in rows if r["task"].startswith(lang + "/")]
         tok = statistics.median(r["total_prompt"] for r in sel)
-        print(f"  {lang:<8} 答对 {sum(r['correct'] for r in sel):>3}/{len(sel):<3} "
+        first = (f"第一次就过 {sum(r['tests_outcomes'][0] for r in sel):>3}   "
+                 if all("tests_outcomes" in r for r in sel) else "")
+        print(f"  {lang:<8} {first}答对 {sum(r['correct'] for r in sel):>3}/{len(sel):<3} "
               f"中位数 {tok:>8,.0f} token   平均 {statistics.mean(r['steps'] for r in sel):4.1f} 步   "
               f"合计 ¥{sum(r['cny'] for r in sel):.3f}")
 
@@ -684,10 +731,13 @@ if __name__ == "__main__":
         main10_report(sys.argv[2:] or None)
     elif cmd == "main10-summary":
         main10_summary(sys.argv[2:] or None)
-    elif cmd == "polyglot" and len(sys.argv) >= 3:      # polyglot <模型> [语言,语言] [每种语言前几道]
-        run_polyglot(sys.argv[2], sys.argv[3].split(",") if len(sys.argv) >= 4 and sys.argv[3] != "all" else None,
-                     limit=int(sys.argv[4]) if len(sys.argv) >= 5 else None,
-                     tag="pilot" if len(sys.argv) >= 5 else "")
+    elif cmd == "polyglot" and len(sys.argv) >= 3:      # polyglot <模型> [语言,语言|all] [每种语言前几道] [--aider]
+        aider_mode = "--aider" in sys.argv
+        args = [a for a in sys.argv if a != "--aider"]
+        tag = "-".join(t for t in ("aider" if aider_mode else "", "pilot" if len(args) >= 5 else "") if t)
+        run_polyglot(args[2], args[3].split(",") if len(args) >= 4 and args[3] != "all" else None,
+                     limit=int(args[4]) if len(args) >= 5 else None, tag=tag,
+                     protocol="aider" if aider_mode else "agent")
     elif cmd == "polyglot-report" and len(sys.argv) >= 3:
         polyglot_report(sys.argv[2], sys.argv[3] if len(sys.argv) >= 4 else "")
     elif cmd == "main10-bootstrap":
