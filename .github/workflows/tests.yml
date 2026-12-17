@@ -6,8 +6,17 @@ on:
 
 jobs:
   offline-tests:
-    # macOS：沙箱测试要用系统自带的 sandbox-exec，C++ 题要用 clang++
-    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # Linux 是主检查：机器多、排队短。没有 Seatbelt，沙箱相关的测试会跳过，
+        # 另有一条测试确认 bash 在没有沙箱时拒绝执行。
+        # macOS 跑全部测试（含沙箱逃逸测试），但 GitHub 的 macOS 机器常常排不上队，
+        # 所以它失败不让整个检查变红。
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
 

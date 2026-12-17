@@ -1,6 +1,7 @@
 """工具层测试。不调用模型，不花钱。"""
 import unittest
 import editor
+import sandbox
 import os
 import json
 
@@ -181,6 +182,19 @@ class EditFileTests(unittest.TestCase):
     def test_path_guard_still_applies(self):
         self.assertTrue(self.edit("root", "hacked", path="../../.zshrc").startswith("错误"))
 
+class NoSandboxTests(unittest.TestCase):
+    """没有沙箱的平台（比如 CI 的 Linux 机器）：bash 必须拒绝执行，而不是降级放行。"""
+
+    def test_bash_refuses_without_sandbox(self):
+        from unittest import mock
+        import agent as A
+        with mock.patch.object(A.sandbox, "wrap", return_value=None), \
+             mock.patch.object(A.subprocess, "run", side_effect=AssertionError("不该执行")):
+            out = run_tool("bash", json.dumps({"command": "touch should_not_exist"}))
+        self.assertIn("拒绝执行", out)
+
+
+@unittest.skipUnless(sandbox.available(), "当前平台没有 sandbox-exec，bash 会按设计拒绝执行")
 class BashTests(unittest.TestCase):
     def run_bash(self, command):
         return run_tool("bash", json.dumps({"command": command}))
