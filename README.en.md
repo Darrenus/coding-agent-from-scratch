@@ -2,6 +2,8 @@
 
 [中文](README.md) · **English**
 
+[![tests](https://github.com/Darrenus/coding-agent-from-scratch/actions/workflows/tests.yml/badge.svg)](https://github.com/Darrenus/coding-agent-from-scratch/actions/workflows/tests.yml)
+
 A terminal coding agent written from scratch, with no agent framework. Every line
 is hand-written, and every design decision has to come with a reason.
 
@@ -20,10 +22,13 @@ mkdir -p ~/.config/agent-from-scratch
 echo "DEEPSEEK_API_KEY=sk-..." > ~/.config/agent-from-scratch/env
 chmod 600 ~/.config/agent-from-scratch/env
 
-python3 -m unittest test_tools test_providers test_main10 test_calibrate test_polyglot -v  # no model calls, no cost
+pip install -r requirements.txt
+python3 -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot -v  # no model calls, no cost
 python3 agent.py                       # run one task
 python3 experiment.py 10               # run a controlled experiment
 ```
+
+> On every push, GitHub Actions runs these 153 offline tests on macOS (`.github/workflows/tests.yml`).
 
 **Switching models (module 10).** Supported models and their prices live in `providers.py`;
 all of them use the OpenAI-compatible API. The main experiment uses 4 models

@@ -2,6 +2,8 @@
 
 **中文** · [English](README.en.md)
 
+[![tests](https://github.com/Darrenus/coding-agent-from-scratch/actions/workflows/tests.yml/badge.svg)](https://github.com/Darrenus/coding-agent-from-scratch/actions/workflows/tests.yml)
+
 从零手写一个命令行 coding agent，不用任何 agent 框架。每一行都是自己敲的，每一个
 设计决定都要能说出理由。
 
@@ -18,10 +20,13 @@ mkdir -p ~/.config/agent-from-scratch
 echo "DEEPSEEK_API_KEY=sk-..." > ~/.config/agent-from-scratch/env
 chmod 600 ~/.config/agent-from-scratch/env
 
-python3 -m unittest test_tools test_providers test_main10 test_calibrate test_polyglot -v  # 不调模型，不花钱
+pip install -r requirements.txt
+python3 -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot -v  # 不调模型，不花钱
 python3 agent.py                       # 跑一次任务
 python3 experiment.py 10               # 跑对照实验
 ```
+
+> 每次推送，GitHub Actions 都会在 macOS 上自动跑这 153 个离线测试（`.github/workflows/tests.yml`）。
 
 **换模型（模块 10）。** 支持的模型和单价写在 `providers.py`，都走 OpenAI 兼容接口。
 主实验用 4 个模型（`providers.MAIN`）：DeepSeek 强弱两档 + qwen-flash + glm-5.3-flash。

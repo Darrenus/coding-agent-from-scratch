@@ -1,0 +1,37 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  offline-tests:
+    # macOS：沙箱测试要用系统自带的 sandbox-exec，C++ 题要用 clang++
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version: stable
+          cache: false
+
+      - name: Install Python packages
+        run: pip install -r requirements.txt
+
+      # 两个参考仓库不进本仓库，放在仓库的上一级目录，钉在固定提交
+      - name: Fetch reference repos
+        run: |
+          mkdir -p ../reference
+          git clone -q https://github.com/SWE-agent/mini-swe-agent.git ../reference/mini-swe-agent
+          git -C ../reference/mini-swe-agent checkout -q 25941c89cfbc91eb40b3f8756348c91d9977d57e
+          git clone -q https://github.com/Aider-AI/polyglot-benchmark.git ../reference/polyglot-benchmark
+          git -C ../reference/polyglot-benchmark checkout -q 7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f
+
+      # 不调模型、不需要 API key
+      - name: Run offline tests
+        run: python -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot -v
