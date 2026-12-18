@@ -120,10 +120,15 @@ class PricingTests(unittest.TestCase):
 
     def test_every_provider_is_well_formed(self):
         for p in P.PROVIDERS.values():
-            self.assertTrue(p.base_url.startswith("https://"), p.name)
             self.assertFalse(p.base_url.endswith("/"), p.name)
-            self.assertTrue(p.key_env.endswith("_API_KEY"), p.name)
             self.assertTrue(p.price.hit <= p.price.miss, p.name)
+            if p.key_env is None:
+                # 没有 key 的只能是自己起的模型服务：本机地址、不花钱
+                self.assertTrue(p.base_url.startswith("http://localhost:"), p.name)
+                self.assertEqual(p.price, P.Price(0, 0, 0), p.name)
+            else:
+                self.assertTrue(p.base_url.startswith("https://"), p.name)
+                self.assertTrue(p.key_env.endswith("_API_KEY"), p.name)
 
 
 class CallModelProviderTests(LedgerIsolation):

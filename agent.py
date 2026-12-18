@@ -480,17 +480,19 @@ def call_model(messages, tools=None):
             raise BudgetExceeded(
                 f"{provider.name} 只允许用免费额度（{provider.free_tokens:,} token，用到九成就停），"
                 f"账本里已用 {used:,}，停止调用。")
-    payload = {"model": provider.model, "messages": messages}
+    payload = {"model": provider.model, "messages": messages, **(provider.extra or {})}
     if tools:
         payload["tools"] = tools
+    # 自己起的模型服务没有 key（key_env=None），不发认证头
+    headers = {"Authorization": f"Bearer {load_key(provider.key_env)}"} if provider.key_env else {}
 
     for attempt in range(MAX_RETRIES + 1):
         try:
             response = requests.post(
                 f"{provider.base_url}/chat/completions",
-                headers={"Authorization": f"Bearer {load_key(provider.key_env)}"},
+                headers=headers,
                 json=payload,
-                timeout=120,
+                timeout=provider.timeout,
             )
         except (requests.Timeout, requests.ConnectionError) as exc:
             error = f"{type(exc).__name__}: {exc}"

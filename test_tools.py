@@ -274,6 +274,22 @@ class CallModelRetryTests(unittest.TestCase):
             except A.ModelCallError as exc:
                 return exc, post.call_count, [c.args[0] for c in sleep.call_args_list]
 
+    def test_local_model_sends_extra_params_and_no_key(self):
+        from unittest import mock
+        import agent as A
+        import providers as P
+        local = P.get("qwen3.5-9b")
+        with mock.patch.object(A, "PROVIDER", local), \
+             mock.patch.object(A.requests, "post", side_effect=[OK]) as post, \
+             mock.patch.object(A, "load_key", side_effect=AssertionError("本地模型不该读 key")):
+            A.call_model([])
+        kw = post.call_args.kwargs
+        self.assertEqual(kw["headers"], {})
+        self.assertEqual(kw["timeout"], local.timeout)
+        self.assertEqual(kw["json"]["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertTrue(post.call_args.args[0].startswith(local.base_url))
+        self.assertEqual(P.cost_cny(local, 1000, 0, 1000), 0)
+
     def test_rate_limit_is_retried_then_succeeds(self):
         out, calls, sleeps = self.call([FakeResponse(429, "Rate Limit Reached"), OK])
         message, usage = out
