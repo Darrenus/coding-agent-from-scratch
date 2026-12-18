@@ -92,9 +92,11 @@ sh("python -c 'import vllm, torch; print(vllm.__version__, torch.__version__, to
 
 # 3. 起模型服务。T4 不支持 bf16，用 fp16；9B 的 fp16 权重约 18GB，一张卡放不下，两张卡张量并行。
 #    不加载视觉部分（--language-model-only），省显存。上下文 32k 足够 Aider 跑法两次机会的对话。
+#    --max-num-seqs 8：默认同时服务 256 个请求，但 Qwen3.5 的线性注意力层每个请求要一块状态缓存，
+#    T4 上只放得下 204 块，第一次先导就死在这里。评测一次只跑一个 agent，8 绰绰有余。
 env = dict(os.environ, HF_HOME="/tmp/hf", VLLM_LOGGING_LEVEL="INFO")
 serve = (f"vllm serve {MODEL} --served-model-name {SERVED} --dtype half --tensor-parallel-size 2 "
-         f"--max-model-len 32768 --gpu-memory-utilization 0.92 --language-model-only "
+         f"--max-model-len 32768 --gpu-memory-utilization 0.92 --max-num-seqs 8 --language-model-only "
          f"--enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 --port 8000")
 log(f"$ {serve} （后台）")
 server = subprocess.Popen(serve + " > /tmp/vllm.log 2>&1", shell=True, env=env)
