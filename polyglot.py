@@ -76,17 +76,18 @@ def _go_cmd(ex, d):
 
 def _cpp_cmd(ex, d):
     # 原题用 CMake 构建，这台机器没有 cmake；Exercism 的 C++ 题只是「源文件 + catch.hpp 测试」，
-    # 直接用 clang++ 编译等价（编译选项取自各题 CMakeLists.txt 的 C++17 要求）。
+    # 直接编译等价（编译选项取自各题 CMakeLists.txt 的 C++17 要求）。用系统默认的 c++：
+    # macOS 上是 clang++，Kaggle 的 Linux 上是 g++。
     srcs = [f for f in os.listdir(d) if f.endswith(".cpp")]
     srcs += [os.path.join("test", f) for f in os.listdir(os.path.join(d, "test")) if f.endswith(".cpp")]
-    build = "clang++ -std=c++17 -DEXERCISM_RUN_ALL_TESTS -I. -Itest -o run_tests " + " ".join(srcs)
+    build = "c++ -std=c++17 -DEXERCISM_RUN_ALL_TESTS -I. -Itest -o run_tests " + " ".join(srcs)
     return ["/bin/sh", "-c", f"{build} && ./run_tests"]
 
 
 LANGS = {
     "python": {"needs": [], "cmd": _py_cmd},
     "go": {"needs": ["go"], "cmd": _go_cmd},
-    "cpp": {"needs": ["clang++"], "cmd": _cpp_cmd},
+    "cpp": {"needs": ["c++"], "cmd": _cpp_cmd},
     # 下面三种要先装依赖（npm 包 / Gradle / Rust 工具链），没装就跳过。
     "javascript": {"needs": ["npm"], "cmd": None},
     "java": {"needs": ["gradle"], "cmd": None},

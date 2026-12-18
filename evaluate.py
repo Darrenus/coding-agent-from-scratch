@@ -514,7 +514,7 @@ def main10(model, reps=5, max_steps=15, seed=10):
     run_grid(model, arms, TASKS10, reps, _main10_path(model), max_steps, seed)
 
 
-def run_grid(model, arms, tasks, reps, path, max_steps=15, seed=10, protocol="agent"):
+def run_grid(model, arms, tasks, reps, path, max_steps=15, seed=10, protocol="agent", work_tag=""):
     """跑「配置 × 题目 × 轮次」的每一格，结果逐行追加到 path。主实验、校准探测、留出验证共用。
 
     可中断续跑（已有的格子跳过）、每个模型单独的工作区、出错的格子留空等下次补，
@@ -523,7 +523,7 @@ def run_grid(model, arms, tasks, reps, path, max_steps=15, seed=10, protocol="ag
     import providers
     provider = providers.get(model)
     global WORK_DIR
-    WORK_DIR = os.path.join(RESULTS, "_work", model)
+    WORK_DIR = os.path.join(RESULTS, "_work", model, *([work_tag] if work_tag else []))  # 并行的多份各用各的
     ids = {task.id for _, task, _ in tasks}
     done = {(r["arm"], r["task"], r["rep"]) for r in _load_jsonl(path) if r["task"] in ids}   # 只数这次要跑的题
     total = reps * len(tasks) * len(arms)
@@ -714,19 +714,26 @@ def _polyglot_path(model, tag="", train=False):
     return os.path.join(RESULTS, f"{'train' if train else 'polyglot'}-{model}{'-' + tag if tag else ''}.jsonl")
 
 
-def run_polyglot(model, langs=None, reps=1, limit=None, max_steps=20, tag="", protocol="agent", train=False):
+def run_polyglot(model, langs=None, reps=1, limit=None, max_steps=20, tag="", protocol="agent", train=False,
+                 shard=None):
     """默认配置跑 Polyglot 题。limit：每种语言只取前几道（试跑估成本用）。
 
     protocol="aider" 时 max_steps 按每次机会算（两次机会，每次最多 max_steps 步）。
     train=True 跑训练题，结果写到 results/train-<模型>….jsonl，轨迹照常存在 results/traces。
+    shard=(k, n)：只跑第 k 份（1..n，按题目顺序轮流分）。自己起的模型服务能同时处理多个请求，
+    开 n 个进程各跑一份就快 n 倍左右。各份写同一个结果文件（逐行追加），工作区分开。
     """
     tasks = polyglot_tasks(langs, protocol, train)
     if limit:
         per = {}
         tasks = [t for t in tasks if per.setdefault(t.id.split("/")[0], []).append(t) or
                  len(per[t.id.split("/")[0]]) <= limit]
+    if shard:
+        k, n = shard
+        tasks = tasks[k - 1::n]
     grid = [("polyglot", t, ".") for t in tasks]
-    run_grid(model, {"default": {}}, grid, reps, _polyglot_path(model, tag, train), max_steps, protocol=protocol)
+    run_grid(model, {"default": {}}, grid, reps, _polyglot_path(model, tag, train), max_steps, protocol=protocol,
+             work_tag=f"shard{shard[0]}of{shard[1]}" if shard else "")
     polyglot_report(model, tag, train)
 
 
@@ -760,15 +767,19 @@ if __name__ == "__main__":
         # polyglot[-train] <模型> [语言,语言|all] [每种语言前几道] [--aider] [--reps N]
         aider_mode = "--aider" in sys.argv
         args = [a for a in sys.argv if a != "--aider"]
-        reps = 1
+        reps, shard = 1, None
         if "--reps" in args:
             i = args.index("--reps")
             reps = int(args[i + 1])
             del args[i:i + 2]
+        if "--shard" in args:                               # --shard 2/6
+            i = args.index("--shard")
+            shard = tuple(int(x) for x in args[i + 1].split("/"))
+            del args[i:i + 2]
         tag = "-".join(t for t in ("aider" if aider_mode else "", "pilot" if len(args) >= 5 else "") if t)
         run_polyglot(args[2], args[3].split(",") if len(args) >= 4 and args[3] != "all" else None,
                      reps=reps, limit=int(args[4]) if len(args) >= 5 else None, tag=tag,
-                     protocol="aider" if aider_mode else "agent", train=cmd == "polyglot-train")
+                     protocol="aider" if aider_mode else "agent", train=cmd == "polyglot-train", shard=shard)
     elif cmd in ("polyglot-report", "polyglot-train-report") and len(sys.argv) >= 3:
         polyglot_report(sys.argv[2], sys.argv[3] if len(sys.argv) >= 4 else "",
                         train=cmd == "polyglot-train-report")

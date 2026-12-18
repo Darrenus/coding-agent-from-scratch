@@ -396,6 +396,13 @@ class BudgetExceeded(ModelCallError):
     """累计花费已到预算上限。"""
 
 
+class ContextOverflow(ModelCallError):
+    """对话超过了模型的上下文上限。重试不会好；这次运行到此为止，按「没做完」记，不当作评测出错。"""
+
+
+CONTEXT_MARKERS = ("maximum context length", "context_length_exceeded", "context length exceeded")
+
+
 def _is_billing_error(status, text):
     if status == 402:
         return True
@@ -512,6 +519,8 @@ def call_model(messages, tools=None):
             text = response.text[:300]
             if _is_billing_error(status, text):
                 raise ModelCallError(f"账户欠费或额度用尽（HTTP {status}），重试没有意义：{text}")
+            if status == 400 and any(m in text.lower() for m in CONTEXT_MARKERS):
+                raise ContextOverflow(f"对话超过上下文上限（HTTP 400）：{text}")
             if status != 429 and status < 500:
                 raise ModelCallError(f"请求本身有错（HTTP {status}），重试没有意义：{text}")
             error = f"HTTP {status}: {text}"
@@ -649,7 +658,12 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
         }
 
     for step in range(1, max_steps + 1):
-        message, usage = call_model(messages, tools)
+        try:
+            message, usage = call_model(messages, tools)
+        except ContextOverflow:
+            # 小模型在 32k 上下文里反复读文件、反复改，可能把对话撑爆。这是 agent 自己的失败，
+            # 不是评测出错：结束这次运行，让评测照常跑测试、记成绩（否则这一格永远补不上）。
+            return result("", "context_overflow")
         messages.append(message)
 
         totals["steps"] = step

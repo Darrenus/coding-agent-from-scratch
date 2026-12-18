@@ -306,6 +306,13 @@ class CallModelRetryTests(unittest.TestCase):
         self.assertIn("欠费", str(out))
         self.assertEqual((calls, sleeps), (1, []))
 
+    def test_context_overflow_is_not_retried(self):
+        import agent as A
+        out, calls, sleeps = self.call([FakeResponse(400, "This model's maximum context length is 32768 tokens. "
+                                                          "However, your prompt contains 35217 input tokens"), OK])
+        self.assertIsInstance(out, A.ContextOverflow)
+        self.assertEqual((calls, sleeps), (1, []))
+
     def test_billing_message_on_429_is_not_mistaken_for_rate_limit(self):
         # 同一个 429，只有文案能区分欠费和限流
         out, calls, sleeps = self.call([FakeResponse(429, "You exceeded your current quota"), OK])
@@ -357,6 +364,22 @@ class RunAgentHistoryTests(unittest.TestCase):
         self.assertEqual(msgs[2]["content"], "好")
         self.assertEqual(msgs[-1], {"role": "user", "content": "测试报错……"})
         self.assertEqual(len(first["messages"]), 3)             # 没有改动上一次返回的列表
+
+
+class ContextOverflowTests(unittest.TestCase):
+    def test_run_ends_cleanly_when_context_overflows(self):
+        """对话撑爆上下文是 agent 自己的失败：这次运行正常结束，评测照常判分，而不是整格报错。"""
+        from unittest import mock
+        import agent as A
+        replies = [({"role": "assistant", "content": None, "tool_calls": [
+                        {"id": "1", "type": "function", "function": {"name": "list_files", "arguments": "{}"}}]},
+                    {"prompt": 1, "completion": 1, "cached": 0}),
+                   A.ContextOverflow("too long")]
+        with mock.patch.object(A, "call_model", side_effect=replies), \
+             mock.patch.object(A, "run_tool", return_value="a.py"):
+            out = A.run_agent("任务", verbose=False, repo_map=False, approve=A.always_approve)
+        self.assertEqual(out["exit_reason"], "context_overflow")
+        self.assertEqual(out["steps"], 1)
 
 
 if __name__ == "__main__":

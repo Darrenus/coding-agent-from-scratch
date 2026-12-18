@@ -281,3 +281,20 @@ class TrainSetTests(unittest.TestCase):
         self.assertFalse(ids & set(P.TRAIN_EXCLUDED))
         self.assertTrue(all(P.get(t.polyglot).path.startswith(P.REFERENCE) for t in tasks))
         self.assertTrue(E._polyglot_path("m", "aider", train=True).endswith("train-m-aider.jsonl"))
+
+
+@unittest.skipUnless(HAVE, "本机没有 reference/polyglot-benchmark")
+class ShardTests(unittest.TestCase):
+    def test_shards_are_disjoint_and_cover_everything(self):
+        seen = {}
+
+        def fake_grid(model, arms, grid, reps, path, max_steps, protocol="agent", work_tag=""):
+            seen[work_tag] = [t.id for _, t, _ in grid]
+
+        with mock.patch.object(E, "run_grid", side_effect=fake_grid), mock.patch.object(E, "polyglot_report"):
+            for k in (1, 2, 3):
+                E.run_polyglot("m", ["python"], protocol="aider", shard=(k, 3))
+        parts = [seen[f"shard{k}of3"] for k in (1, 2, 3)]
+        everything = [t.id for t in E.polyglot_tasks(["python"], "aider")]
+        self.assertEqual(sorted(sum(parts, [])), sorted(everything))
+        self.assertFalse(set(parts[0]) & set(parts[1]))
