@@ -798,25 +798,19 @@ Its format is almost the same as `fixtures/shop`, so the only addition is `polyg
 | deepseek-flash | agent | 34 | 36 | 24 | **94/94** | — | 30.8k | ¥2.13 |
 | deepseek-v4-pro | agent | 34 | 33 | 23 | **90/94** | — | 40.6k | ¥11.17 |
 | deepseek-flash | Aider | 34 | 33 | 23 | **90/94** | 56 | 55.0k | ¥4.74 |
-| deepseek-v4-pro | Aider | 32 | 18/21 | not run | **50/55** | 34 | 70.1k | ¥18.29 |
+| deepseek-v4-pro | Aider | 32 | 31 | 24 | **87/94** | 56 | 74.3k | ¥30.54 |
 
-v4-pro's Aider run reached exercise 55 when the DeepSeek balance ran out (HTTP 402); by design the harness stopped after
-5 consecutive errors. The remaining 39 (Go 15, C++ 24) will run after a top-up; finished cells are skipped. To compare
-fairly, the table below uses only the 55 exercises all four runs share (Python 34 + Go 21):
+v4-pro's Aider run stopped partway when the DeepSeek balance ran out (HTTP 402); by design the harness stopped after
+5 consecutive errors. After a top-up the same command skipped the 55 finished exercises and completed the other 39.
 
-| Same 55 exercises | Agent: correct | Cost | Aider: first try | Aider: after 2 tries | Cost | Median output tokens (Aider) |
-|---|---|---|---|---|---|---|
-| deepseek-flash | 55 | ¥1.20 | 30 | 53 | ¥2.39 | 5.2k |
-| deepseek-v4-pro | 54 | ¥6.11 | 34 | 50 | ¥18.29 | 14.8k |
-
-- **Accuracy still does not separate the two models.** Under the Aider protocol v4-pro passes 4 more on the first try but
-  3 fewer after two; with 1 run per exercise, gaps this small are within chance.
-- **Cost does.** On the same 55 exercises v4-pro costs 7.7× as much as flash under the Aider protocol, with nearly 3× the
-  output tokens per exercise (it thinks and writes more); under the agent protocol the gap is 5.1×. On these
-  exercises the cheap model is enough.
+- **Accuracy still does not separate the two models.** Under the Aider protocol both pass 56 on the first try; after two
+  tries flash has 90 and v4-pro 87. With 1 run per exercise, gaps this small are within chance.
+- **Cost does.** Under the Aider protocol v4-pro costs 6.4× as much as flash, with twice the median output tokens per
+  exercise (13.6k vs 6.8k; it thinks and writes more); under the agent protocol the gap is 5.2×. On these 94 exercises
+  the cheap model is enough.
 - **Seeing test errors matters more than switching models.** On the first try alone flash passes 56/94 (60%); one more
   try with the error output brings it to 90/94; the agent protocol, which lets it rerun tests freely, gets 94/94.
-- **The Aider protocol costs more** (2.2× for flash, 3× for v4-pro on the shared exercises): file contents and full error
+- **The Aider protocol costs more** (2.2× for flash, 2.7× for v4-pro): file contents and full error
   output sit in the conversation, and every later step carries that long context.
 - **Effect of the Go test-data leak**: before the fix both models scored 19/19 on the 19 affected Go exercises. Rerun on
   clean workspaces, flash still scores 19/19 and v4-pro 16/19 (`go/bowling`, `go/robot-simulator`, `go/two-bucket`, all
@@ -829,7 +823,7 @@ fairly, the table below uses only the 55 exercises all four runs share (Python 3
   test-and-edit loops.
 - **Limitations**: 1 run per exercise, so any single pass or fail can be luck; only Python / Go / C++ are covered, and the
   three languages without a toolchain here include parts of the benchmark widely seen as harder; Exercism exercises have
-  been public for years and are likely in the models' training data. All four runs cost ¥36.3 together (paid from the
+  been public for years and are likely in the models' training data. All four runs cost ¥48.6 together (paid from the
   DeepSeek balance; no free quota used).
 
 ## Problems hit and fixed
