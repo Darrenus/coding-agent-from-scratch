@@ -15,6 +15,7 @@ import evaluate as E
 import polyglot as P
 
 HAVE = os.path.isdir(P.ROOT)
+HAVE_TRAIN = HAVE and all(os.path.isdir(os.path.join(P.REFERENCE, f"exercism-{l}")) for l in P.TRAIN_COMMITS)
 
 
 @unittest.skipUnless(HAVE, "本机没有 reference/polyglot-benchmark")
@@ -245,3 +246,38 @@ class BashDenyReadTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAVE_TRAIN, "本机没有 reference/exercism-*")
+class TrainSetTests(unittest.TestCase):
+    """模块 11 的训练题绝不能和测试题重叠——换一种语言的同一道题也不行。"""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.train = P.load_train()
+        cls.test = P.load()
+
+    def test_no_overlap_with_any_polyglot_language(self):
+        test_slugs = {ex.id.split("/", 1)[1] for ex in self.test}
+        self.assertFalse({ex.id.split("/", 1)[1] for ex in self.train} & test_slugs)
+        self.assertFalse({ex.id for ex in self.train} & {ex.id for ex in self.test})
+        self.assertNotIn("python/two-bucket", {ex.id for ex in self.train})   # Go 版在测试集里
+
+    def test_no_overlap_by_instructions(self):
+        test_docs = {P._doc_key(ex.path) for ex in self.test} - {None}
+        self.assertFalse({P._doc_key(ex.path) for ex in self.train} & test_docs)
+
+    def test_deprecated_left_out(self):
+        with open(os.path.join(P.REFERENCE, "exercism-python", "config.json")) as f:
+            deprecated = {e["slug"] for e in json.load(f)["exercises"]["practice"]
+                          if e.get("status") == "deprecated"}
+        self.assertTrue(deprecated)
+        self.assertFalse({ex.id.split("/", 1)[1] for ex in self.train if ex.lang == "python"} & deprecated)
+
+    def test_tasks_resolve_and_skip_excluded(self):
+        tasks = E.polyglot_tasks(["python"], "aider", train=True)
+        ids = {t.id for t in tasks}
+        self.assertTrue(ids)
+        self.assertFalse(ids & set(P.TRAIN_EXCLUDED))
+        self.assertTrue(all(P.get(t.polyglot).path.startswith(P.REFERENCE) for t in tasks))
+        self.assertTrue(E._polyglot_path("m", "aider", train=True).endswith("train-m-aider.jsonl"))

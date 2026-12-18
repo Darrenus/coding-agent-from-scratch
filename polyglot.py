@@ -28,6 +28,13 @@ from typing import NamedTuple, Optional
 ROOT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
                     "reference", "polyglot-benchmark")
 COMMIT = "7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f"      # 2024-12-22，git clone 时的最新提交
+REFERENCE = os.path.dirname(ROOT)
+# 模块 11 的训练题：Exercism 官方曲目（都是 MIT 许可），固定提交，clone 到 reference/exercism-<语言>
+TRAIN_COMMITS = {
+    "python": "6a37e9ad0a1b7ceeb2b54a5df28fe54c6fdc4be0",
+    "go": "514d499c3d7ea7e9d03fc52fbe6774cbc6a5e0b3",
+    "cpp": "daca1410382af2bf13c73bb9c9487ef59b78ae96",
+}
 HIDDEN = {".meta", ".docs", ".approaches", ".articles"}   # 不进工作区，也不进测试目录以外的任何地方
 TEST_TIMEOUT = 180
 
@@ -38,6 +45,12 @@ EXCLUDED = {
     "go/markdown": "重构题：同上",
     "cpp/gigasecond": "测试依赖 Boost 库，本机没装",
     "cpp/meetup": "测试依赖 Boost 库，本机没装",
+}
+
+# 训练题里题目本身不能判分的（`python3 polyglot.py train` 自检发现）：
+TRAIN_EXCLUDED = {
+    "python/micro-blog": "参考答案用了 unicodedata.iter_graphemes，本机 Python 3.9 没有",
+    "python/reverse-string-unicode-style": "同上",
 }
 
 
@@ -87,6 +100,19 @@ def available_langs():
             if spec["cmd"] and all(shutil.which(n) for n in spec["needs"])]
 
 
+def _read(lang, path):
+    with open(os.path.join(path, ".meta", "config.json")) as f:
+        files = json.load(f)["files"]
+    docs = []
+    for doc in ("instructions.md", "instructions.append.md"):
+        p = os.path.join(path, ".docs", doc)
+        if os.path.exists(p):
+            with open(p) as f:
+                docs.append(f.read().strip())
+    return Exercise(f"{lang}/{os.path.basename(path)}", lang, path, tuple(files["solution"]),
+                    tuple(files["test"]), tuple(files.get("example", ())), "\n\n".join(docs))
+
+
 def load(langs=None):
     """读出全部练习。langs 不给就是 6 种语言全部（包括本机跑不了的，方便统计）。"""
     out = []
@@ -94,19 +120,43 @@ def load(langs=None):
         base = os.path.join(ROOT, lang, "exercises", "practice")
         if not os.path.isdir(base):
             continue
+        out += [_read(lang, os.path.join(base, name)) for name in sorted(os.listdir(base))]
+    return out
+
+
+def _doc_key(path):
+    """题目说明正文（不含各语言的附加说明），压掉空白、转小写，用来认出改了名的同一道题。"""
+    p = os.path.join(path, ".docs", "instructions.md")
+    if not os.path.exists(p):
+        return None
+    with open(p) as f:
+        return " ".join(f.read().lower().split())
+
+
+def load_train(langs=None):
+    """训练题：Exercism 曲目里、在 Polyglot 的 6 种语言里都没出现过的练习，去掉已废弃的。
+
+    同一道题换一种语言也算见过：Go 的 two-bucket 在测试集里，Python 的 two-bucket 就不能拿来训练，
+    否则等于提前学了解法。除了按题名排除，再按题目说明正文排除一遍，防止改了名的同一道题。
+    题号格式和 Polyglot 一样（python/two-fer），两边题名不重叠，所以不会撞。
+    """
+    test = load()
+    test_slugs = {ex.id.split("/", 1)[1] for ex in test}
+    test_docs = {_doc_key(ex.path) for ex in test} - {None}
+    out = []
+    for lang in langs or TRAIN_COMMITS:
+        track = os.path.join(REFERENCE, f"exercism-{lang}")
+        base = os.path.join(track, "exercises", "practice")
+        if not os.path.isdir(base):
+            continue
+        with open(os.path.join(track, "config.json")) as f:
+            status = {e["slug"]: e.get("status", "active")
+                      for e in json.load(f)["exercises"]["practice"]}
         for name in sorted(os.listdir(base)):
             path = os.path.join(base, name)
-            with open(os.path.join(path, ".meta", "config.json")) as f:
-                files = json.load(f)["files"]
-            docs = []
-            for doc in ("instructions.md", "instructions.append.md"):
-                p = os.path.join(path, ".docs", doc)
-                if os.path.exists(p):
-                    with open(p) as f:
-                        docs.append(f.read().strip())
-            out.append(Exercise(f"{lang}/{name}", lang, path, tuple(files["solution"]),
-                                tuple(files["test"]), tuple(files.get("example", ())),
-                                "\n\n".join(docs)))
+            if name in test_slugs or status.get(name) == "deprecated" or _doc_key(path) in test_docs:
+                continue
+            out.append(_read(lang, path))
     return out
 
 
@@ -116,6 +166,7 @@ _BY_ID = {}
 def get(exercise_id):
     if not _BY_ID:
         _BY_ID.update((e.id, e) for e in load())
+        _BY_ID.update((e.id, e) for e in load_train())
     return _BY_ID[exercise_id]
 
 
@@ -286,12 +337,14 @@ def _pair_examples(ex):
 
 
 if __name__ == "__main__":
-    langs = sys.argv[1:] or available_langs()
-    print(f"评测集提交 {COMMIT[:7]}；本机能跑：{', '.join(available_langs())}")
+    train = sys.argv[1:2] == ["train"]
+    langs = sys.argv[2 if train else 1:] or available_langs()
+    excluded = TRAIN_EXCLUDED if train else EXCLUDED
+    print(f"{'训练题（Exercism）' if train else f'评测集提交 {COMMIT[:7]}'}；本机能跑：{', '.join(available_langs())}")
     bad = []
-    for ex in load(langs):
-        if ex.id in EXCLUDED:
-            print(f"- {ex.id:<40} 排除：{EXCLUDED[ex.id]}")
+    for ex in (load_train(langs) if train else load(langs)):
+        if ex.id in excluded:
+            print(f"- {ex.id:<40} 排除：{excluded[ex.id]}")
             continue
         stub, ref = check(ex)
         ok = (not stub.passed) and ref.passed

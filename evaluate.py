@@ -118,16 +118,19 @@ def _apply(config):
 WORK_DIR = os.path.join(RESULTS, "_work")    # 并行跑多个模型时，每个进程要各用一个
 
 
-def polyglot_tasks(langs=None, protocol="agent"):
+def polyglot_tasks(langs=None, protocol="agent", train=False):
     """Aider Polyglot 的题，转成本项目的 Task。默认只要本机能跑、且题目本身可判分的。
 
     protocol："agent" = 本项目的跑法（可以反复 run_tests）；"aider" = Aider 的两次机会跑法。
+    train=True：换成模块 11 的训练题（Exercism 里和 Polyglot 不重叠的练习），格式完全一样。
     """
     import polyglot
     langs = langs or polyglot.available_langs()
     make = polyglot.aider_prompt if protocol == "aider" else polyglot.prompt
+    source, excluded = ((polyglot.load_train, polyglot.TRAIN_EXCLUDED) if train
+                        else (polyglot.load, polyglot.EXCLUDED))
     return [Task(ex.id, make(ex), ("",), polyglot=ex.id)
-            for ex in polyglot.load(langs) if ex.id not in polyglot.EXCLUDED]
+            for ex in source(langs) if ex.id not in excluded]
 
 
 def _polyglot_exercise(task):
@@ -707,27 +710,28 @@ def main10_bootstrap(models=None, metric="total_prompt", n=2000):
 
 # ── Aider Polyglot：多语言编辑题，补「修 bug 题太少」的短板 ─────────────────
 
-def _polyglot_path(model, tag=""):
-    return os.path.join(RESULTS, f"polyglot-{model}{'-' + tag if tag else ''}.jsonl")
+def _polyglot_path(model, tag="", train=False):
+    return os.path.join(RESULTS, f"{'train' if train else 'polyglot'}-{model}{'-' + tag if tag else ''}.jsonl")
 
 
-def run_polyglot(model, langs=None, reps=1, limit=None, max_steps=20, tag="", protocol="agent"):
+def run_polyglot(model, langs=None, reps=1, limit=None, max_steps=20, tag="", protocol="agent", train=False):
     """默认配置跑 Polyglot 题。limit：每种语言只取前几道（试跑估成本用）。
 
     protocol="aider" 时 max_steps 按每次机会算（两次机会，每次最多 max_steps 步）。
+    train=True 跑训练题，结果写到 results/train-<模型>….jsonl，轨迹照常存在 results/traces。
     """
-    tasks = polyglot_tasks(langs, protocol)
+    tasks = polyglot_tasks(langs, protocol, train)
     if limit:
         per = {}
         tasks = [t for t in tasks if per.setdefault(t.id.split("/")[0], []).append(t) or
                  len(per[t.id.split("/")[0]]) <= limit]
     grid = [("polyglot", t, ".") for t in tasks]
-    run_grid(model, {"default": {}}, grid, reps, _polyglot_path(model, tag), max_steps, protocol=protocol)
-    polyglot_report(model, tag)
+    run_grid(model, {"default": {}}, grid, reps, _polyglot_path(model, tag, train), max_steps, protocol=protocol)
+    polyglot_report(model, tag, train)
 
 
-def polyglot_report(model, tag=""):
-    rows = _load_jsonl(_polyglot_path(model, tag))
+def polyglot_report(model, tag="", train=False):
+    rows = _load_jsonl(_polyglot_path(model, tag, train))
     if not rows:
         return
     print(f"\n{model} · Polyglot · {len(rows)} 次")
@@ -752,15 +756,22 @@ if __name__ == "__main__":
         main10_report(sys.argv[2:] or None)
     elif cmd == "main10-summary":
         main10_summary(sys.argv[2:] or None)
-    elif cmd == "polyglot" and len(sys.argv) >= 3:      # polyglot <模型> [语言,语言|all] [每种语言前几道] [--aider]
+    elif cmd in ("polyglot", "polyglot-train") and len(sys.argv) >= 3:
+        # polyglot[-train] <模型> [语言,语言|all] [每种语言前几道] [--aider] [--reps N]
         aider_mode = "--aider" in sys.argv
         args = [a for a in sys.argv if a != "--aider"]
+        reps = 1
+        if "--reps" in args:
+            i = args.index("--reps")
+            reps = int(args[i + 1])
+            del args[i:i + 2]
         tag = "-".join(t for t in ("aider" if aider_mode else "", "pilot" if len(args) >= 5 else "") if t)
         run_polyglot(args[2], args[3].split(",") if len(args) >= 4 and args[3] != "all" else None,
-                     limit=int(args[4]) if len(args) >= 5 else None, tag=tag,
-                     protocol="aider" if aider_mode else "agent")
-    elif cmd == "polyglot-report" and len(sys.argv) >= 3:
-        polyglot_report(sys.argv[2], sys.argv[3] if len(sys.argv) >= 4 else "")
+                     reps=reps, limit=int(args[4]) if len(args) >= 5 else None, tag=tag,
+                     protocol="aider" if aider_mode else "agent", train=cmd == "polyglot-train")
+    elif cmd in ("polyglot-report", "polyglot-train-report") and len(sys.argv) >= 3:
+        polyglot_report(sys.argv[2], sys.argv[3] if len(sys.argv) >= 4 else "",
+                        train=cmd == "polyglot-train-report")
     elif cmd == "main10-bootstrap":
         main10_bootstrap(sys.argv[2:] or None)
     else:

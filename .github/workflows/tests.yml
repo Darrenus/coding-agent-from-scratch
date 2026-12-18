@@ -33,6 +33,11 @@ jobs:
           git -C ../reference/mini-swe-agent checkout -q 25941c89cfbc91eb40b3f8756348c91d9977d57e
           git clone -q https://github.com/Aider-AI/polyglot-benchmark.git ../reference/polyglot-benchmark
           git -C ../reference/polyglot-benchmark checkout -q 7e0611e77b54e2dea774cdc0aa00cf9f7ed6144f
+          for spec in python:6a37e9ad0a1b7ceeb2b54a5df28fe54c6fdc4be0 go:514d499c3d7ea7e9d03fc52fbe6774cbc6a5e0b3 cpp:daca1410382af2bf13c73bb9c9487ef59b78ae96; do
+            lang=${spec%%:*}; commit=${spec#*:}
+            git clone -q https://github.com/exercism/$lang.git ../reference/exercism-$lang
+            git -C ../reference/exercism-$lang checkout -q $commit
+          done
 
       # 不调模型、不需要 API key
       - name: Run offline tests
