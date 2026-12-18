@@ -21,6 +21,9 @@ import context
 
 FIXTURES = os.path.join(os.path.dirname(os.path.abspath(__file__)), "fixtures")
 RESULTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "results")
+# 每次运行的完整轨迹（对话、工具定义、每步用量）存在这里，一次一个 JSON 文件，不提交。
+# 用途：事后查 agent 到底读了什么、做了什么；给模块 11 当微调数据。设成空字符串就不存。
+TRACE_DIR = os.environ.get("AGENT_TRACE_DIR", os.path.join(RESULTS, "traces"))
 
 
 class Task(NamedTuple):
@@ -214,6 +217,7 @@ def _aider_tries(task, ex, workspace, max_steps):
     for key in _SUMMED:
         merged[key] = sum(o.get(key, 0) for o in outs)
     merged["tools"] = [t for o in outs for t in o.get("tools", [])]
+    merged["per_call"] = [c for o in outs for c in o.get("per_call", [])]
     merged["tests_outcomes"] = outcomes
     return merged
 
@@ -253,7 +257,7 @@ def run_once(task, config, root, max_steps, protocol="agent"):
     else:
         correct = any(k and k in answer for k in task.expect)
 
-    return {
+    row = {
         "task": task.id, "model": model, "correct": bool(correct),
         "finished": 1 if out["exit_reason"] == "finished" else 0,
         "steps": out["steps"], "prompt": out["prompt"], "cached": out["cached"],
@@ -275,6 +279,22 @@ def run_once(task, config, root, max_steps, protocol="agent"):
         # Aider 跑法才有：每次机会之后测试过没过，比如 [False, True] = 第二次才过
         **({"tests_outcomes": out["tests_outcomes"]} if "tests_outcomes" in out else {}),
     }
+    if TRACE_DIR:
+        row["trace"] = _save_trace(row, out, protocol)
+    return row
+
+
+def _save_trace(row, out, protocol):
+    """把这次运行的完整对话存成一个 JSON 文件，返回相对 TRACE_DIR 的路径（记进结果行，方便对回去）。"""
+    name = f"{row['task'].replace('/', '__')}__{datetime.now():%Y%m%d-%H%M%S-%f}.json"
+    rel = os.path.join(row["model"], name)
+    path = os.path.join(TRACE_DIR, rel)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump({"row": row, "protocol": protocol, "tools": out.get("tool_schemas"),
+                   "messages": out.get("messages", []), "per_call": out.get("per_call", [])},
+                  f, ensure_ascii=False)
+    return rel
 # sub_calls = 每次运行派了几次子 agent。子 agent 不是被测的开关（6 组配置里都可用），
 # 记它是为了看出弱模型会不会滥用它——试跑里 qwen-flash 修 bug 时派了 4 次、全部白费。
 METRICS = ("finished", "steps", "chars", "prompt", "sub_prompt", "total_prompt", "uncached", "cny",

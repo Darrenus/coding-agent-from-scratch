@@ -3,6 +3,7 @@
 重点是防作弊：参考答案和测试绝不能出现在 agent 摸得到的地方，
 agent 在工作区里伪造测试文件也骗不过复验。
 """
+import json
 import os
 import shutil
 import tempfile
@@ -103,6 +104,7 @@ class RunOnceTests(unittest.TestCase):
                     "cached": 0, "completion": 5, "messages": [], "tools": {}}
 
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(E, "WORK_DIR", tmp), \
+                mock.patch.object(E, "TRACE_DIR", ""), \
                 mock.patch.object(A, "run_agent", side_effect=fake_agent):
             row = E.run_once(task, {}, ".", 15)
         self.assertTrue(row["correct"])
@@ -160,10 +162,28 @@ class AiderProtocolTests(unittest.TestCase):
                                            {"role": "assistant", "content": f"第{len(self.calls)}次"}]}
         return agent
 
-    def run_task(self, solve_on):
+    def run_task(self, solve_on, trace_dir=""):
         with tempfile.TemporaryDirectory() as tmp, mock.patch.object(E, "WORK_DIR", tmp), \
+                mock.patch.object(E, "TRACE_DIR", trace_dir), \
                 mock.patch.object(A, "run_agent", side_effect=self.fake(solve_on)):
             return E.run_once(self.task, {}, ".", 20, protocol="aider")
+
+    def test_trace_saved_with_whole_conversation(self):
+        with tempfile.TemporaryDirectory() as traces:
+            row = self.run_task(solve_on=2, trace_dir=traces)
+            with open(os.path.join(traces, row["trace"]), encoding="utf-8") as f:
+                saved = json.load(f)
+        self.assertTrue(row["trace"].startswith(row["model"] + os.sep))
+        self.assertEqual(saved["protocol"], "aider")
+        self.assertEqual(saved["row"]["tests_outcomes"], [False, True])
+        texts = [m["content"] for m in saved["messages"]]
+        self.assertIn("第1次", texts)                             # 两次机会在同一段对话里
+        self.assertIn("第2次", texts)
+        self.assertIn("上面是测试报错", "".join(texts))
+
+    def test_no_trace_when_disabled(self):
+        row = self.run_task(solve_on=1)
+        self.assertNotIn("trace", row)
 
     def test_prompt_follows_aider(self):
         self.assertIn("affine_cipher.py", self.task.prompt)

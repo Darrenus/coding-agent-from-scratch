@@ -8,7 +8,7 @@
 设计决定都要能说出理由。
 
 核心代码约 1,350 行、实验与评测约 600 行，七个工具（`read_file` / `list_files` /
-`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），163 个测试。
+`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），165 个测试。
 
 > 模块 0–10 已完成。下面写的每个数字都来自 `results/` 里的原始数据，可以自己重跑
 > 核对。**没有测过的东西不会写成结论**——包括三个「做了但结论是负面」的模块。
@@ -47,6 +47,8 @@ python3 evaluate.py polyglot <模型> [语言,...]     # 用默认配置跑 Poly
 python3 evaluate.py polyglot <模型> all --aider   # 按 Aider 的两次机会跑法跑
 python3 evaluate.py polyglot-report <模型> [aider] # 按语言汇总
 ```
+
+每次运行的完整对话（工具定义、每步用量）存成 `results/traces/<模型>/<题>__<时间>.json`（不提交），结果行里的 `trace` 字段指向它；设 `AGENT_TRACE_DIR=` 为空就不存。
 
 每次调用的花费追加记到 `results/_ledger.jsonl`（不提交），累计达到 `BUDGET_CNY`（默认 ¥200）后，
 后续调用直接拒绝，已经跑完的数据照常保存。

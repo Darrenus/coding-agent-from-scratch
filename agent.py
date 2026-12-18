@@ -635,6 +635,7 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
             "tools": [t["tool"] for t in trace],
             "trace": trace,
             "messages": messages,
+            "tool_schemas": tools,          # 这次实际发给模型的工具定义，保存轨迹、做训练数据要用
             "per_call": per_call,
             "sub_calls": _sub_usage["calls"],
             "sub_steps": _sub_usage["steps"],

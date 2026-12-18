@@ -9,7 +9,7 @@ is hand-written, and every design decision has to come with a reason.
 
 ~1,350 lines of core code plus ~600 lines of experiments and evaluation. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-163 tests.
+165 tests.
 
 > Modules 0–10 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
@@ -51,6 +51,9 @@ python3 evaluate.py polyglot <model> [lang,...]  # run Polyglot tasks with the d
 python3 evaluate.py polyglot <model> all --aider # run with Aider's two-try protocol
 python3 evaluate.py polyglot-report <model> [aider] # per-language summary
 ```
+
+Each run's full conversation (tool definitions, per-step usage) is saved as `results/traces/<model>/<task>__<time>.json`
+(not committed); the result row's `trace` field points to it. Set `AGENT_TRACE_DIR=` to empty to turn this off.
 
 Every call's cost is appended to `results/_ledger.jsonl` (not committed). Once the running total reaches
 `BUDGET_CNY` (¥200 by default), further calls are refused and results already collected are still saved.
