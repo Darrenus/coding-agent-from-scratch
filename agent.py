@@ -28,6 +28,7 @@ PROJECT_RULES = os.environ.get("AGENT_RULES") == "1"    # 把工作区的 AGENTS
 HOOKS = None                 # 见 extensions.py；命令行用 AGENT_HOOKS=配置文件路径 打开
 SKILLS = None                # extensions.load_skills() 的返回值；命令行用 AGENT_SKILLS=技能目录 打开
 SKILLS_INLINE = False        # True = 把所有技能正文直接放进系统提示（实验里的对照组）
+EXTERNAL_TOOLS = {}          # mcp_client.as_agent_tools() 的返回值；命令行用 AGENT_MCP=配置文件 打开
 MAX_STOP_BLOCKS = 3          # 收尾最多被 Hook 打回几次，防止永远停不下来
 
 MAIN_TOOLS = None      # None = 全部工具；设成集合可限制主 agent（用于消融）
@@ -55,6 +56,12 @@ if os.environ.get("AGENT_HOOKS"):
     HOOKS = extensions.load_hooks(os.environ["AGENT_HOOKS"], WORKSPACE)
 if os.environ.get("AGENT_SKILLS"):
     SKILLS = extensions.load_skills(os.environ["AGENT_SKILLS"])
+if os.environ.get("AGENT_MCP"):
+    import atexit
+    import mcp_client
+    with open(os.environ["AGENT_MCP"], encoding="utf-8") as f:
+        _servers, EXTERNAL_TOOLS = mcp_client.connect(json.load(f))
+    atexit.register(lambda: [server.close() for server in _servers])
 
 DENY_PATTERNS = (".env", ".git/", "id_rsa", ".pem", ".key", "credential", ".netrc")
 
@@ -381,6 +388,8 @@ def _on_demand_skills():
 def _find_tool(name):
     if name == "load_skill" and _on_demand_skills():
         return lambda name, file=None: extensions.read_skill(SKILLS, name, file)
+    if name in EXTERNAL_TOOLS:
+        return EXTERNAL_TOOLS[name][1]
     return TOOL_REGISTRY.get(name)
 
 
@@ -640,7 +649,7 @@ def interactive_approve(name, arguments_json):
     从 /dev/tty 读而不是 stdin——stdin 经常被重定向（heredoc、管道、文件），
     那时 input() 会直接拿到 EOF。拿不到终端就一律拒绝。
     """
-    if name not in WRITE_TOOLS:
+    if name not in WRITE_TOOLS and name not in EXTERNAL_TOOLS:
         return True
     print(f"\n  ⚠ 准备执行 {name}")
     print(f"    {arguments_json[:500]}")
@@ -695,6 +704,8 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
         raise ValueError(f"TOOL_DESC 只能是 detailed 或 short，收到 {TOOL_DESC!r}")
     if _on_demand_skills() and _depth == 0:
         tools = tools + [LOAD_SKILL]
+    if _depth == 0:                         # 子 agent 只读；外部工具会做什么我们不知道，所以不给它
+        tools = tools + [schema for schema, _ in EXTERNAL_TOOLS.values()]
     user_content = task
     if repo_map and history is None:
         mapping = build_repo_map(task)
