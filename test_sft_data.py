@@ -71,6 +71,11 @@ class BuildTests(unittest.TestCase):
         text, _ = self.spans(HEAD + [call("read_file", path="x.py"), tool("SRC"), DONE])
         self.assertNotIn("secret", text)
 
+    def test_local_path_removed(self):
+        text, _ = self.spans(HEAD + [call("read_file", path="x.py"), tool(f"错误：'{S.HERE}/results/x'"), DONE])
+        self.assertNotIn(S.HERE, text)
+        self.assertIn("/workspace/results/x", text)
+
     def test_first_try_is_context_only(self):
         wrong = {"role": "assistant", "content": "WRONG"}
         text, parts = self.spans(HEAD + [wrong, {"role": "user", "content": "失败"}, DONE])

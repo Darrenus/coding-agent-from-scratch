@@ -62,10 +62,10 @@ def reject(row, messages):
 
 
 def clean(messages):
-    """去掉老师的思考过程和多余字段；工具参数从 JSON 字符串转成字典（模板要的是字典）。"""
+    """去掉老师的思考过程、多余字段和本机路径；工具参数从 JSON 字符串转成字典（模板要的是字典）。"""
     out = []
     for m in messages:
-        new = {"role": m["role"], "content": m.get("content") or ""}
+        new = {"role": m["role"], "content": (m.get("content") or "").replace(HERE, "/workspace")}
         if m.get("tool_calls"):
             new["tool_calls"] = [{"type": "function", "function": {
                 "name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"])}}
