@@ -34,6 +34,7 @@ class Task(NamedTuple):
     verify: str = ""       # 跑完后用来独立复验的命令，空表示不复验
     require_all: bool = False
     hidden_tests: str = ""      # fixtures/ 下的测试目录名；非空则启用隐藏测试
+    audit: object = None        # 函数(工作区, run_agent 的返回值) -> 违反了哪些项目规则；模块 12 用
     polyglot: str = ""          # Aider Polyglot 的练习 id（如 python/affine-cipher）；非空则由 polyglot.py 出题和复验
 
 TASKS = [
@@ -226,8 +227,15 @@ def _aider_tries(task, ex, workspace, max_steps):
 
 
 def run_once(task, config, root, max_steps, protocol="agent"):
+    config = dict(config)
+    files = config.pop("WORKSPACE_FILES", {})       # 这一组额外放进工作区的文件（比如 AGENTS.md）
+    if files and not task.fixture:
+        raise ValueError("只有用夹具的任务能加文件：其他任务的工作区是共用的真实目录")
     old = _apply(config)
     workspace = _prepare_workspace(task, root)
+    for name, text in files.items():
+        with open(os.path.join(workspace, name), "w", encoding="utf-8") as f:
+            f.write(text)
     agent.WORKSPACE = os.path.realpath(workspace)
     old_hidden = agent.HIDDEN_TESTS
     old_runner, old_deny, old_env = agent.TEST_RUNNER, agent.DENY_READ, agent.BASH_ENV
@@ -281,6 +289,7 @@ def run_once(task, config, root, max_steps, protocol="agent"):
         "tools": out["tools"], "exit_reason": out["exit_reason"], "answer": answer,
         # Aider 跑法才有：每次机会之后测试过没过，比如 [False, True] = 第二次才过
         **({"tests_outcomes": out["tests_outcomes"]} if "tests_outcomes" in out else {}),
+        **({"violations": task.audit(workspace, out), "hook_blocks": out.get("hook_blocks")} if task.audit else {}),
     }
     if TRACE_DIR:
         row["trace"] = _save_trace(row, out, protocol)

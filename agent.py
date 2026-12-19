@@ -6,6 +6,7 @@ import requests
 import sandbox
 import subprocess
 import editor
+import extensions
 import sys
 import time
 import providers
@@ -21,6 +22,11 @@ BUDGET_CNY = 200.0
 REPO_MAP = True              # 是否注入仓库地图
 EDIT_STRATEGIES = editor.STRATEGY_NAMES   # 编辑匹配启用哪几级（exact 永远启用）
 TOOL_DESC = "detailed"       # "detailed" 写清用途 / "short" 一句话
+
+# ── 模块 12 ── 默认都关：开了会改变系统提示或流程，和以前的实验就不可比了
+PROJECT_RULES = os.environ.get("AGENT_RULES") == "1"    # 把工作区的 AGENTS.md / CLAUDE.md 拼进系统提示
+HOOKS = None                 # 见 extensions.py；命令行用 AGENT_HOOKS=配置文件路径 打开
+MAX_STOP_BLOCKS = 3          # 收尾最多被 Hook 打回几次，防止永远停不下来
 
 MAIN_TOOLS = None      # None = 全部工具；设成集合可限制主 agent（用于消融）
 MAX_HITS = 200
@@ -43,6 +49,8 @@ _sub_usage = {"calls": 0, "steps": 0, "prompt": 0, "cached": 0, "completion": 0,
 
 WORKSPACE = os.path.realpath(os.environ.get("AGENT_WORKSPACE", "."))
 assert os.path.isabs(WORKSPACE) and WORKSPACE != os.sep, f"WORKSPACE 不合法: {WORKSPACE!r}"
+if os.environ.get("AGENT_HOOKS"):
+    HOOKS = extensions.load_hooks(os.environ["AGENT_HOOKS"], WORKSPACE)
 
 DENY_PATTERNS = (".env", ".git/", "id_rsa", ".pem", ".key", "credential", ".netrc")
 
@@ -238,6 +246,11 @@ def edit_file(path, old_str, new_str):
 
     return f"已修改 {path}：{note}"
 
+def _denied_reads():
+    """bash 和 Hook 都不许读的目录：隐藏测试、评测集里的参考答案。"""
+    return ([HIDDEN_TESTS] if HIDDEN_TESTS else []) + list(DENY_READ)
+
+
 @tool(
     name="bash",
     description=(
@@ -250,8 +263,7 @@ def edit_file(path, old_str, new_str):
 )
 def bash(command):
     """在沙箱里执行命令。沙箱不可用时拒绝执行。"""
-    argv = sandbox.wrap(command, WORKSPACE,
-        deny_read=([HIDDEN_TESTS] if HIDDEN_TESTS else []) + list(DENY_READ))
+    argv = sandbox.wrap(command, WORKSPACE, deny_read=_denied_reads())
     if argv is None:
         if REQUIRE_SANDBOX:
             return ("错误：当前平台没有可用的沙箱，已拒绝执行命令。"
@@ -348,6 +360,33 @@ def run_tests():
         if re.match(r"^test_\w+ .*\.\.\. ", line) or line.startswith(keep_prefix)
     ]
     return "\n".join(kept) or "(没有输出)"
+
+def _hooks(event, calls, *args):
+    return extensions.run_hooks(HOOKS, event, WORKSPACE, *args, deny_read=_denied_reads(), calls=calls)
+
+
+def run_tool_with_hooks(name, arguments_json, approve, blocks, calls):
+    """前置 Hook → 人工批准 → 执行 → 后置 Hook。没配 Hook 时和原来完全一样。"""
+    args = None
+    if HOOKS:
+        try:
+            args = json.loads(arguments_json)
+        except json.JSONDecodeError:
+            return run_tool(name, arguments_json)      # 参数坏了，工具不会执行，Hook 也没东西可查
+        blocked, why = _hooks("PreToolUse", calls, name, args)
+        if blocked:
+            blocks["PreToolUse"] += 1
+            return f"错误：这次操作被项目的 Hook 拦截，没有执行。{why}"
+    if not approve(name, arguments_json):
+        return "用户拒绝了这次操作。"
+    out = run_tool(name, arguments_json)
+    if HOOKS:
+        blocked, note = _hooks("PostToolUse", calls, name, args, out)
+        blocks["PostToolUse"] += blocked
+        if note:
+            out += f"\n\n[项目 Hook] {note}"
+    return out
+
 
 def run_tool(name, arguments_json):
     """执行一次工具调用。永远返回字符串，永远不抛异常。"""
@@ -630,7 +669,9 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
         for key in _sub_usage:
             _sub_usage[key] = 0
     if history is None:
-        messages = [{"role": "system", "content": SYSTEM_PROMPT}]
+        # 子 agent 只读、只回答问题，用不到改代码的规则
+        rules = extensions.load_rules(WORKSPACE) if PROJECT_RULES and _depth == 0 else ""
+        messages = [{"role": "system", "content": SYSTEM_PROMPT + rules}]
     else:
         messages = list(history)
     messages.append({"role": "user", "content": user_content})
@@ -638,6 +679,7 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
               "cny": 0.0, "cache_unreported": 0}
     trace = []
     per_call = []
+    hook_blocks = dict.fromkeys(extensions.EVENTS, 0)
 
     def result(answer, exit_reason):
         return {
@@ -648,6 +690,7 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
             "messages": messages,
             "tool_schemas": tools,          # 这次实际发给模型的工具定义，保存轨迹、做训练数据要用
             "per_call": per_call,
+            "hook_blocks": hook_blocks,
             "sub_calls": _sub_usage["calls"],
             "sub_steps": _sub_usage["steps"],
             "sub_prompt": _sub_usage["prompt"],
@@ -688,6 +731,12 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
 
         calls = message.get("tool_calls")
         if not calls:
+            if HOOKS and _depth == 0 and hook_blocks["Stop"] < MAX_STOP_BLOCKS:
+                blocked, why = _hooks("Stop", trace)
+                if blocked:
+                    hook_blocks["Stop"] += 1
+                    messages.append({"role": "user", "content": f"还不能结束，项目的 Hook 检查没过：{why}"})
+                    continue
             return result(message.get("content", ""), "finished")
 
         for call in calls:
@@ -698,10 +747,8 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
 
             if allowed_tools is not None and name not in allowed_tools:
                 tool_result = f"错误：子 agent 没有调用 {name} 的权限。"
-            elif not approve(name, arguments):
-                tool_result = "用户拒绝了这次操作。"
             else:
-                tool_result = run_tool(name, arguments)
+                tool_result = run_tool_with_hooks(name, arguments, approve, hook_blocks, trace)
 
             if verbose and tool_result.startswith("错误"):
                 print(f"[{step}]   ⚠ {tool_result.splitlines()[0][:100]}")

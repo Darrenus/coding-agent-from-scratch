@@ -1,0 +1,9 @@
+{
+  "tiers": [
+    {"min_cents": 0, "percent_off": 0},
+    {"min_cents": 10000, "percent_off": 5},
+    {"min_cents": 50000, "percent_off": 15}
+  ],
+  "shipping": {"free_from_cents": 9900, "fee_cents": 800},
+  "max_coupons": 1
+}

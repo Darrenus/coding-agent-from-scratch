@@ -23,7 +23,7 @@ echo "DEEPSEEK_API_KEY=sk-..." > ~/.config/agent-from-scratch/env
 chmod 600 ~/.config/agent-from-scratch/env
 
 pip install -r requirements.txt
-python3 -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot test_sft_data -v  # no model calls, no cost
+python3 -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot test_sft_data test_extensions -v  # no model calls, no cost
 python3 agent.py                       # run one task
 python3 experiment.py 10               # run a controlled experiment
 ```

@@ -1,0 +1,6 @@
+[
+  {"method": "GET", "path": "/orders", "handler": "list_orders", "role": "user"},
+  {"method": "POST", "path": "/orders", "handler": "create_order", "role": "user"},
+  {"method": "POST", "path": "/orders/refund", "handler": "refund_order", "role": "user"},
+  {"method": "GET", "path": "/reports", "handler": "list_orders", "role": "admin"}
+]
