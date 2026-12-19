@@ -821,6 +821,9 @@ v4-pro's Aider run stopped partway when the DeepSeek balance ran out (HTTP 402);
   already passing; it never called `finish`, and scoring by tests counts those as correct. The most expensive exercises
   took about 400k tokens (flash) and 660k (v4-pro), over ten times the median; the long tail comes from repeated
   test-and-edit loops.
+- **Isolation gap (found 12-19)**: under the agent protocol the workspace sat inside this repo, and bash was denied only the
+  benchmark directory, not the repo, so the agent could have read solutions left by another model's run. Those runs saved no
+  traces and cannot be checked; module 10's bug-fix tasks share the gap. The Aider protocol has no bash and is unaffected.
 - **Limitations**: 1 run per exercise, so any single pass or fail can be luck; only Python / Go / C++ are covered, and the
   three languages without a toolchain here include parts of the benchmark widely seen as harder; Exercism exercises have
   been public for years and are likely in the models' training data. All four runs cost ¥48.6 together (paid from the
@@ -873,6 +876,7 @@ the failed first attempt is context only.
 | all 4 deepseek-flash bug-fix switches "passed" on medians, because the noise floor was 0% | the noise was the gap between the default and A/A medians; when they happened to match it was 0%, times 1.5 is still 0, so any difference passed. Fix: bootstrap intervals, with an A/A self-check first |
 | Polyglot Go exercises let the agent read expected outputs | the workspace skipped only the benchmark's declared test files; Go test data such as `cases_test.go` is listed as "editor" in `config.json`, so it was copied in for 19 exercises. No traces were kept, so we can't tell whether the agent read them. Fix: skip every file ending in `_test.go` + regression tests; both models reran all affected exercises |
 | first CI run: 6 errors, 1 failure | tests depended on this machine: they read the real key file and assumed pip's user directory existed. Fix: mock `load_key`, create the directory first. GitHub's macOS runners also went unassigned for 15 minutes twice, so Linux now runs on every push and macOS on demand plus weekly |
+| a control-arm run read the experiment script and another arm's trace | workspaces lived inside the repo, under `results/_work/`. `git log` showed the agent the experiment's commit messages, and one run in the module 13 pilot walked into the repo, found another arm's trace and read the instructions it was not supposed to see. Found by reading traces; all 152 module 12 and 13 runs so far were voided and rerun (old data in `results/void/`). Fix: workspaces moved out of the repo; bash and hooks cannot read the repo, other workspaces, development chat logs or the key directory, with tests guarding it |
 | a queued job waited forever | it waited with `pgrep -f "<command>"`, but the waiting script's own command line contains that text, so it waited on itself. Fix: wait on the process ID |
 | the "cost" column in held-out validation was always 0% | adding 1 to both sides of the median ratio tolerates zero `sub_calls`, but a run costs only ¥0.01, so the +1 flattened the difference. Fix: smooth only when a zero appears |
 
