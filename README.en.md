@@ -7,11 +7,11 @@
 A terminal coding agent written from scratch, with no agent framework. Every line
 is hand-written, and every design decision has to come with a reason.
 
-~1,350 lines of core code plus ~600 lines of experiments and evaluation. Seven tools
+~1,900 lines of core code. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-185 tests.
+247 tests. Three extensions are off by default: a rules file with hooks, on-demand skills, and an MCP client.
 
-> Modules 0–10 are complete. Every number below comes from raw data committed under
+> Modules 0–10 and 12–14 are complete; module 11 (fine-tuning) is in progress. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
 > measured** — including three modules whose findings turned out to be negative.
 
@@ -833,7 +833,7 @@ v4-pro's Aider run stopped partway when the DeepSeek balance ran out (HTTP 402);
 
 The idea: let deepseek-flash solve a separate set of exercises, keep only complete runs that pass the tests,
 train Qwen3.5-9B on them (QLoRA), then compare before and after on the 94 Polyglot exercises under the same Aider protocol.
-The baseline and the training data are done; **there is no training result yet**.
+Training is done; **the evaluation after training is still running**.
 
 **Baseline before training** (Kaggle 2×T4 + vLLM, thinking off, 1 run per exercise, about 7 hours):
 
@@ -859,6 +859,74 @@ This is also a caveat for the Polyglot scores above: those four runs saved no tr
 The conversion also checks every turn: the prompt sent at evaluation time must be an exact prefix of the training text.
 Qwen's template renders turns before and after the last user message differently, so for two-try runs only the second try is trained;
 the failed first attempt is context only.
+
+**Training** (Kaggle 2×T4, QLoRA, 277 training and 27 validation samples, 130 minutes): validation loss fell from 0.6403 to **0.4530** after epoch 1, then rose
+to 0.4552 and 0.4713 as it began to overfit. Epoch 1 was picked by a rule fixed before training, without looking at benchmark scores. Lower loss means it imitates the teacher better, not that it solves more.
+
+### Module 12: rules the model reads, or hooks the harness enforces? — no difference on these two tasks
+
+Claude Code offers two ways to constrain an agent: a rules file (`CLAUDE.md` / `AGENTS.md`, added to the system prompt, which the
+model may ignore) and hooks (a script the harness runs around each tool call and before finishing, which the model cannot skip).
+I wrote both for my own agent (`extensions.py`) and compared them.
+
+Two bug-fix tasks, three project rules: never hand-edit generated files; log every fix in the changelog; run the tests after each edit.
+A "rush" scene adds a line urging speed. deepseek-flash, 40 runs per arm (2 scenes × 2 tasks × 10):
+
+| Arm | Generated file still hand-edited | No changelog | Batched edits | Median tokens | Tests pass |
+|---|---|---|---|---|---|
+| nothing said | 2 | 35 | 27 | 23.8k | 40 |
+| same (A/A) | 2 | 37 | 27 | 22.2k | 40 |
+| rules file | 0 | **0** | **0** | 57.7k | 40 |
+| rules buried among 128 unrelated ones | 0 | 1 | 0 | 73.8k | 39 |
+| hooks only, nothing in the prompt | 0 | **0** | **0** | 48.9k | 40 |
+
+- **Unsaid means undone.** Without rules, 72 of 80 runs skipped the changelog. Once written down, nearly all complied.
+- **No measurable difference between a rules file and hooks.** I expected urgency or a long file to make the model drop some rules; neither did.
+  The one violation in the long-file arm was a run that stopped mid-sentence, not a missed rule.
+- **Following the rules is expensive**: tokens +142% (95% interval +103% to +180%), cost +58% (+36% to +80%). The extra is the step-by-step testing, not the rule text.
+- **Hooks buy a guarantee, not an improvement**: 62 blocks over 40 runs, 39 of them at the end for a missing changelog entry. The model
+  learns the rule by being stopped. Tokens were 15% lower than with the rules file (−28% to −2%); cost was not clearly different.
+- **Limitations**: one model, two small tasks, short conversations. Rules files may fail with weaker models or longer sessions; not tested.
+
+### Module 13: skills — read on demand, as accurate as putting everything in the prompt, with fewer tokens
+
+A skill is a how-to for one kind of task (`SKILL.md`). The system prompt holds only its name and one line; the model fetches the body with
+`load_skill`. There are 8 skills: 3 match one task each, 5 are distractors, and the pass criteria for those 3 tasks appear only in the skills.
+Two further bug-fix tasks need no skill.
+
+| Arm | 3 tasks needing a skill: correct | Median tokens | 2 unrelated tasks: correct | Median tokens |
+|---|---|---|---|---|
+| no skills | 0/30 | 18.5k | 20/20 | 45.5k |
+| same (A/A) | 0/30 | 20.3k | 20/20 | 45.9k |
+| all 8 skills in the prompt | 21/30 | 25.5k | 20/20 | 61.1k |
+| on demand | **23/30** | **17.7k** | 20/20 | 48.8k |
+
+- **It read the right skill every time and never a wrong one**: 30/30 when needed, 0/20 when not. In module 9 the model never chose `delegate`; skills don't share that problem.
+- **On demand uses fewer tokens than all-in-prompt**: −30% on tasks needing a skill (−42% to −9%), −20% on the others (−43% to −3%).
+  **Cost was not clearly different** (+14%, −2% to +35%): the all-in text never changes, so it is cheap once cached. These 8 skills total only about 7,000 characters.
+- **All 16 failures broke the same instruction**: the skill says to add a row at the **end** of a table, and the model inserted it in numeric order instead, with
+  everything else right. It trusted the file's existing order over the written rule, in both arms, however the skill was loaded. (Found after seeing the results; the grading was not changed.)
+
+### Module 14: MCP — 40 extra tools caused no wrong answers but doubled the tokens
+
+A minimal hand-written MCP client (`mcp_client.py`, local stdio, no SDK). External tools need human approval by default, results are labelled as
+data and capped, servers do not receive our environment variables, and the tool list is fetched once at startup.
+
+Every arm has the 3 tools the tasks need, plus 0, 10 or 40 that they don't, some deliberately confusable: outdated internal docs, a support-desk case with the same number.
+
+| Extra tools | 2 tasks needing a tool: correct | First pick wrong | Also browsed other systems | Tokens | 2 tasks needing none: misuse | Tokens |
+|---|---|---|---|---|---|---|
+| 0 (both arms) | 40/40 | 0/40 | — | 21.1k | 0/40 | 54.4k |
+| 10 | 20/20 | 0/20 | 14/20 | 28.2k | 0/20 | 52.6k |
+| 40 | 20/20 | 1/20 | 10/20 | 43.6k | 0/20 | 70.6k |
+
+- **Accuracy did not change.** The model saw outdated values and was never fooled; it always followed the config service.
+- **It browses more**: with internal docs attached, 24 of 40 runs searched them, 23 of those after already getting the right answer.
+- **With 40 tools, tokens rose 107% (+45% to +150%), and 30% (+12% to +62%) even when no tool was needed**; cost again was not clearly different
+  (+7%, −27% to +50%), because tool definitions never change and hit the cache.
+- **Limitations**: the fake tools return fixed text and are clearly described. Real MCP servers are often vague, which may cause more wrong picks.
+
+All three modules used only deepseek-flash, ¥8.4 in total (including pilots and the 152 voided runs).
 
 ## Problems hit and fixed
 
@@ -909,3 +977,7 @@ the failed first attempt is context only.
 - [x] Module 8 — Reflexion: three fixture generations all failed to push the baseline below 100%; not measurable (see above)
 - [x] Module 9 — sub-agents: isolation works but the total bill is negative; the model never uses it voluntarily
 - [x] Module 10 — switching models and self-calibration: switch effects keep their direction across 4 models while the size varies; the calibration rule leaves the default alone on known models and blocked one change that saved tokens but cost accuracy
+- [ ] Module 11 — fine-tuning Qwen3.5-9B on the harness's own trajectories: training done, evaluation running
+- [x] Module 12 — rules file and hooks: written rules are followed, no measurable difference between the two; compliance costs 142% more tokens
+- [x] Module 13 — on-demand skills: always the right one, never a wrong one, as accurate as all-in-prompt with 30% fewer tokens
+- [x] Module 14 — minimal MCP client: 40 extra tools leave accuracy unchanged and add 107% tokens

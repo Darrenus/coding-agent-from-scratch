@@ -12,5 +12,10 @@
 |---|---|---|
 | `results-*.json` | `experiment.py` | 工具描述对照实验：每次运行的工具序列、步数、token |
 | `edits-*.json` | `edit_experiment.py` | 编辑策略实验：每次 `edit_file` 调用的完整参数与命中的匹配策略 |
+| `main10-*.jsonl`、`heldout-*.jsonl`、`polyglot-*.jsonl` | `evaluate.py` | 模块 10、11 和 Polyglot：每行一次运行 |
+| `rules-*.jsonl` | `rules_experiment.py` | 模块 12：`violations` 是违反了哪些规矩，`hook_blocks` 是被拦次数 |
+| `skills-*.jsonl` | `skills_experiment.py` | 模块 13 |
+| `mcp-*.jsonl` | `mcp_experiment.py` | 模块 14；`-pilot` 是改指标之前的试跑，不计入结论 |
+| `void/` | — | 作废的数据和原因 |
 
 README 里引用的每个数字都能从这些文件重新算出来。
