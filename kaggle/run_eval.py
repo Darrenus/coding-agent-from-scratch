@@ -23,6 +23,8 @@ CONFIG = {
     "reps": 1,
     "shards": 6,
     "max_model_len": 32768,
+    # 训练前后必须用同一版 agent。基线是 a7ad3fe 跑的；23ca73f 的 agent 代码和它相同，只多了微调后模型的配置
+    "repo_commit": "23ca73f",
     "lora": None,                     # 微调后：{"name": "qwen3.5-9b-ft", "path": "/kaggle/input/**/adapter-epoch3"}
     "deadline_hours": 10.5,
 }
@@ -113,7 +115,8 @@ server = subprocess.Popen(serve + " > /tmp/vllm.log 2>&1", shell=True, env=ENV)
 
 # 2. 等服务的同时：Go、本仓库、评测集、自检题目（原始文件不过、参考答案能过）
 sh(f"curl -sSL {GO_URL} | tar -xz -C /tmp && go version")
-sh(f"git clone -q {REPO} {WORK}/agent-from-scratch && cd {WORK}/agent-from-scratch && git log --oneline -1")
+sh(f"git clone -q {REPO} {WORK}/agent-from-scratch && cd {WORK}/agent-from-scratch && "
+   f"git checkout -q {CONFIG['repo_commit']} && git log --oneline -1")
 sh(f"git clone -q {BENCH} {WORK}/reference/polyglot-benchmark && "
    f"git -C {WORK}/reference/polyglot-benchmark checkout -q {BENCH_COMMIT}")
 sh(f"pip install -q -r {WORK}/agent-from-scratch/requirements.txt", check=False)
