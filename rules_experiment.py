@@ -55,7 +55,8 @@ def _long_rules():
 
 
 def _hook(script, *args, **extra):
-    return {"command": ["python3", "-I", os.path.join(HOOK_DIR, script), *args], **extra}
+    path = os.path.join(HOOK_DIR, script)         # 仓库对 agent 禁读，所以 Hook 要用的文件得逐个放行
+    return {"command": ["python3", "-I", path, *args], "reads": [path, CHANGELOG], **extra}
 
 
 HOOKS = {

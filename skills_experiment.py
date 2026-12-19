@@ -49,7 +49,7 @@ def _auditor(wanted):
 
 
 def _needs(task_id, prompt, check, skill):
-    return E.Task(task_id, prompt, ("",), fixture="skills-shopd", audit=_auditor(skill),
+    return E.Task(task_id, prompt, ("",), fixture="shopd", audit=_auditor(skill),
                   verify=f"python3 -m unittest discover -s {shlex.quote(CHECK_DIR)} -p {check}.py")
 
 
@@ -91,7 +91,7 @@ def report(model):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["run"] and len(sys.argv) in (3, 4):
-        E.run_grid(sys.argv[2], ARMS, TASKS, int((sys.argv[3:] or ["1"])[0]), path(sys.argv[2]), max_steps=20, work_tag="skills")
+        E.run_grid(sys.argv[2], ARMS, TASKS, int((sys.argv[3:] or ["1"])[0]), path(sys.argv[2]), max_steps=20, work_tag="b")
         report(sys.argv[2])
     elif sys.argv[1:2] == ["report"] and len(sys.argv) == 3:
         report(sys.argv[2])

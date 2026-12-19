@@ -12,6 +12,7 @@ import os
 import random
 import shutil
 import statistics
+import tempfile
 import time
 from datetime import datetime
 from typing import NamedTuple
@@ -116,7 +117,13 @@ def _apply(config):
     return old
 
 
-WORK_DIR = os.path.join(RESULTS, "_work")    # 并行跑多个模型时，每个进程要各用一个
+# 工作区必须在仓库外面。以前放在 results/_work，结果 agent 用 git log 能看到实验的提交说明，
+# 还有一次直接 cd 到仓库里，读了实验脚本和别的组的完整轨迹（12-19 发现，那批数据作废重跑）。
+WORK_ROOT = os.path.join(tempfile.gettempdir(), "coding-agent-work")
+WORK_DIR = WORK_ROOT                         # 并行跑多个模型时，每个进程要各用一个
+# 做题时 bash 和 Hook 都不许读：仓库本身（题目、判分、结果、轨迹）、别的工作区、开发这个项目的对话记录、密钥
+ISOLATED = [os.path.dirname(os.path.abspath(__file__)), WORK_ROOT,
+            os.path.expanduser("~/.claude"), os.path.expanduser("~/.config/agent-from-scratch")]
 
 
 def polyglot_tasks(langs=None, protocol="agent", train=False):
@@ -241,11 +248,13 @@ def run_once(task, config, root, max_steps, protocol="agent"):
     agent.WORKSPACE = os.path.realpath(workspace)
     agent.HIDDEN_TESTS = (os.path.join(FIXTURES, task.hidden_tests)
         if task.hidden_tests else None)
+    if task.fixture or task.polyglot:         # 只读任务的工作区就是真实仓库，不能禁
+        agent.DENY_READ = [*agent.DENY_READ, *ISOLATED]
     if task.polyglot:
         import polyglot
         ex = _polyglot_exercise(task)
         agent.TEST_RUNNER = lambda ws: polyglot.summarize(polyglot.run_tests(ex, ws))
-        agent.DENY_READ = [polyglot.ROOT]     # 评测集里有参考答案和测试源码，bash 不许读
+        agent.DENY_READ = [*agent.DENY_READ, polyglot.ROOT]     # 评测集里有参考答案和测试源码，bash 不许读
         agent.BASH_ENV = polyglot.bash_env(ex, agent.WORKSPACE)
     started = time.time()
     try:
@@ -532,7 +541,7 @@ def run_grid(model, arms, tasks, reps, path, max_steps=15, seed=10, protocol="ag
     import providers
     provider = providers.get(model)
     global WORK_DIR
-    WORK_DIR = os.path.join(RESULTS, "_work", model, *([work_tag] if work_tag else []))  # 并行的多份各用各的
+    WORK_DIR = os.path.join(WORK_ROOT, model, *([work_tag] if work_tag else []))  # 并行的多份各用各的
     ids = {task.id for _, task, _ in tasks}
     done = {(r["arm"], r["task"], r["rep"]) for r in _load_jsonl(path) if r["task"] in ids}   # 只数这次要跑的题
     total = reps * len(tasks) * len(arms)

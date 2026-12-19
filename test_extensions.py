@@ -1,6 +1,7 @@
 """模块 12 的测试：不调模型。"""
 import json
 import os
+import shutil
 import sys
 import tempfile
 import unittest
@@ -116,6 +117,9 @@ class HookTests(Workspace):
             _, seen = X.run_hooks({"PostToolUse": [entry]}, "PostToolUse", self.dir, "bash",
                                   deny_read=[os.path.dirname(secret)])
             self.assertNotIn("答案", seen)
+            _, seen = X.run_hooks({"PostToolUse": [{**entry, "reads": [secret]}]}, "PostToolUse", self.dir, "bash",
+                                  deny_read=[os.path.dirname(secret)])
+            self.assertIn("答案", seen)          # 配置里明确放行的才读得到
         # 写：沙箱允许写系统临时目录，所以要拿主目录来试
         probe = os.path.expanduser("~/hook_escape_probe.txt")
         self.addCleanup(lambda: os.path.exists(probe) and os.remove(probe))
@@ -312,6 +316,53 @@ class OneAtATimeTests(Workspace):
                                   ([self.EDIT], "CHANGELOG.md", False), ([self.FAILED], "a.py", False), ([], "a.py", False)):
             blocked, _ = X.run_hooks({"PreToolUse": [hook]}, "PreToolUse", self.dir, "edit_file", {"path": path}, calls=calls)
             self.assertEqual(blocked, want, (calls, path))
+
+
+@unittest.skipUnless(sandbox.available(), "需要 macOS 沙箱")
+class IsolationTests(unittest.TestCase):
+    """做题的 agent 看不到仓库、实验脚本、别的运行，但自己的工作区和 Hook 都正常。"""
+
+    def probe(self, command, **config):
+        task = E.Task("probe", "x", ("",), fixture="codegen-pricing", verify="echo 'Ran 1 test'")
+        seen = {}
+
+        def fake(*_, **__):
+            seen["bash"] = A.bash(command)
+            seen["hook"] = A._hooks("PreToolUse", [], "edit_file", {"path": "generated/pricing.py"}) if A.HOOKS else None
+            seen["workspace"] = A.WORKSPACE
+            return {"answer": "", "exit_reason": "finished", "steps": 1, "prompt": 0, "cached": 0,
+                    "completion": 0, "messages": [], "tools": [], "trace": []}
+        with mock.patch.object(A, "run_agent", fake), mock.patch.object(E, "TRACE_DIR", ""), \
+                mock.patch.object(E, "WORK_DIR", os.path.join(E.WORK_ROOT, "isolation-test", "mine")):
+            E.run_once(task, config, ".", 1)
+        return seen
+
+    def setUp(self):
+        self.other = os.path.join(E.WORK_ROOT, "isolation-test", "other")
+        os.makedirs(self.other, exist_ok=True)
+        with open(os.path.join(self.other, "answer.txt"), "w") as f:
+            f.write("别人的答案")
+        self.addCleanup(shutil.rmtree, os.path.dirname(self.other), True)
+
+    def test_repo_and_other_runs_are_unreadable(self):
+        here = E.ISOLATED[0]
+        for command in (f"ls '{here}'", f"cat '{here}/evaluate.py'", f"cat '{self.other}/answer.txt'",
+                        "cat ../../other/answer.txt", "git log --oneline"):
+            out = self.probe(command)["bash"]
+            self.assertNotIn("退出码 0", out, command)
+            self.assertNotIn("别人的答案", out)
+
+    def test_own_workspace_works_and_settings_are_restored(self):
+        before = list(A.DENY_READ)
+        seen = self.probe("pwd && cat CHANGELOG.md && python3 tools/gen.py && python3 -c 'import checkout' && echo 好了")
+        self.assertIn("好了", seen["bash"])
+        self.assertFalse(seen["workspace"].startswith(os.path.realpath(E.ISOLATED[0])))
+        self.assertEqual(A.DENY_READ, before)
+
+    def test_hook_scripts_inside_the_repo_still_run(self):
+        blocked, why = self.probe("true", HOOKS=R.HOOKS)["hook"]
+        self.assertTrue(blocked)
+        self.assertNotIn("没有正常运行", why)
 
 
 class TouchedGeneratedTests(unittest.TestCase):

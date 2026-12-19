@@ -96,7 +96,7 @@ class Main10Tests(unittest.TestCase):
             E.main10("qwen-flash", reps=1)
             E.main10("deepseek-flash", reps=1)
         self.assertNotEqual(seen["qwen-flash"], seen["deepseek-flash"])
-        self.assertTrue(seen["qwen-flash"].endswith(os.path.join("_work", "qwen-flash")))
+        self.assertTrue(seen["qwen-flash"].endswith(os.path.join("coding-agent-work", "qwen-flash")))
 
     def test_rows_carry_arm_rep_kind_but_not_the_answer(self):
         with mock.patch.object(E, "run_once", side_effect=fake_row):

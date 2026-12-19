@@ -64,7 +64,7 @@ def check_hooks(hooks):
         if event not in EVENTS:
             raise ValueError(f"没有名为 {event!r} 的 Hook 事件，只能是 {EVENTS}")
         for entry in entries:
-            extra = set(entry) - {"matcher", "command", "sandbox"}
+            extra = set(entry) - {"matcher", "command", "sandbox", "reads"}
             if extra or not isinstance(entry.get("command"), list) or not entry["command"]:
                 raise ValueError(f"{event} 的 Hook 配置不对：{entry}")
             re.compile(entry.get("matcher", ""))
@@ -88,7 +88,7 @@ def _run(entry, payload, workspace, deny_read=()):
     """
     argv = entry["command"]
     if entry.get("sandbox", True):
-        argv = sandbox.wrap(shlex.join(argv), workspace, deny_read=deny_read)
+        argv = sandbox.wrap(shlex.join(argv), workspace, deny_read=deny_read, allow_read=entry.get("reads", ()))
         if argv is None:
             return None, "", "当前平台没有可用的沙箱"
     try:
