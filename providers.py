@@ -82,6 +82,8 @@ PROVIDERS = {p.name: p for p in [
     # 但 presence_penalty 取 0——它惩罚重复出现的词，写代码时变量名本来就要反复出现。
     Provider("qwen3.5-9b", _LOCAL, "qwen3.5-9b", None, Price(0, 0, 0),
              extra=_QWEN_NO_THINK, timeout=900),
+    Provider("qwen3.5-9b-ft", _LOCAL, "qwen3.5-9b-ft", None, Price(0, 0, 0),
+             extra=_QWEN_NO_THINK, timeout=900),
 ]}
 
 # 2026-12-03 调整：用户只允许阿里云用免费额度，通义强模型补不齐 180 次，

@@ -5,6 +5,7 @@
 把已有结果存进 /kaggle/working/out（Kaggle 单次最长 12 小时，超时会丢掉输出）。
 结果是可续跑的：下次带上上次的结果文件，已完成的格子会跳过。
 """
+import glob
 import json
 import os
 import shutil
@@ -22,7 +23,7 @@ CONFIG = {
     "reps": 1,
     "shards": 6,
     "max_model_len": 32768,
-    "lora": None,                     # 微调后：{"name": "qwen3.5-9b-ft", "path": "/kaggle/input/..."}
+    "lora": None,                     # 微调后：{"name": "qwen3.5-9b-ft", "path": "/kaggle/input/**/adapter-epoch3"}
     "deadline_hours": 10.5,
 }
 # ────────────────────────────────────────────────────────────
@@ -102,6 +103,10 @@ serve = (f"vllm serve {CONFIG['model']} --served-model-name {CONFIG['served']} -
          f"--max-num-seqs {max(CONFIG['shards'], 2)} --language-model-only "
          f"--enable-auto-tool-choice --tool-call-parser qwen3_coder --reasoning-parser qwen3 --port 8000")
 if CONFIG["lora"]:
+    found = glob.glob(CONFIG["lora"]["path"], recursive=True)     # 训练那次运行的输出，挂载路径带用户名，用通配
+    if len(found) != 1:
+        finish(f"应当正好找到一个适配器，实际 {found}")
+    CONFIG["lora"]["path"] = found[0]
     serve += f" --enable-lora --max-lora-rank 64 --lora-modules {CONFIG['lora']['name']}={CONFIG['lora']['path']}"
 log(f"$ {serve} （后台）")
 server = subprocess.Popen(serve + " > /tmp/vllm.log 2>&1", shell=True, env=ENV)
