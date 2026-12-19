@@ -9,7 +9,7 @@ is hand-written, and every design decision has to come with a reason.
 
 ~1,350 lines of core code plus ~600 lines of experiments and evaluation. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-169 tests.
+184 tests.
 
 > Modules 0–10 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
@@ -23,7 +23,7 @@ echo "DEEPSEEK_API_KEY=sk-..." > ~/.config/agent-from-scratch/env
 chmod 600 ~/.config/agent-from-scratch/env
 
 pip install -r requirements.txt
-python3 -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot -v  # no model calls, no cost
+python3 -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot test_sft_data -v  # no model calls, no cost
 python3 agent.py                       # run one task
 python3 experiment.py 10               # run a controlled experiment
 ```
@@ -825,6 +825,37 @@ v4-pro's Aider run stopped partway when the DeepSeek balance ran out (HTTP 402);
   three languages without a toolchain here include parts of the benchmark widely seen as harder; Exercism exercises have
   been public for years and are likely in the models' training data. All four runs cost ¥48.6 together (paid from the
   DeepSeek balance; no free quota used).
+
+### Module 11 (in progress): fine-tuning an open model on the harness's own trajectories
+
+The idea: let deepseek-flash solve a separate set of exercises, keep only complete runs that pass the tests,
+train Qwen3.5-9B on them (QLoRA), then compare before and after on the 94 Polyglot exercises under the same Aider protocol.
+The baseline and the training data are done; **there is no training result yet**.
+
+**Baseline before training** (Kaggle 2×T4 + vLLM, thinking off, 1 run per exercise, about 7 hours):
+
+| Model | Python 34 | Go 36 | C++ 24 | Total | First try | Median tokens |
+|---|---|---|---|---|---|---|
+| Qwen3.5-9B | 13 | 14 | 5 | **32/94** | 11 | 276.0k |
+| deepseek-flash (teacher) | 34 | 33 | 23 | **90/94** | 56 | 55.0k |
+
+The 9B model used up its 20 steps on the last try in 35 runs and overflowed the 32k context in 9; flash did neither.
+
+**Training and test exercises are separate.** Training uses 144 Exercism exercises (MIT) that appear in no Polyglot language,
+also excluding any with matching instructions. flash did each one 3 times: 424 of 432 runs passed, for ¥8.77.
+
+**Passing the tests does not make a run worth learning from** (`sft_data.py`). Of the 424 passing runs, 304 were kept:
+
+- 4 **gamed the tests**: where the exercise left the return format unclear, the model returned an object that compares equal
+  to everything (an `__eq__` matching dicts, tuples or several error wordings). All tests pass, but that is guessing the tests, not solving the task.
+- 112 wrote scratch test files. This protocol cannot execute anything, so those files never run; learning the habit only costs steps.
+- 4 did not finish cleanly, had malformed arguments, or were too long.
+
+This is also a caveat for the Polyglot scores above: those four runs saved no traces, so **they cannot be checked for the same trick**.
+
+The conversion also checks every turn: the prompt sent at evaluation time must be an exact prefix of the training text.
+Qwen's template renders turns before and after the last user message differently, so for two-try runs only the second try is trained;
+the failed first attempt is context only.
 
 ## Problems hit and fixed
 

@@ -8,7 +8,7 @@
 设计决定都要能说出理由。
 
 核心代码约 1,350 行、实验与评测约 600 行，七个工具（`read_file` / `list_files` /
-`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），169 个测试。
+`grep` / `edit_file` / `bash` / `delegate` / `run_tests`），184 个测试。
 
 > 模块 0–10 已完成。下面写的每个数字都来自 `results/` 里的原始数据，可以自己重跑
 > 核对。**没有测过的东西不会写成结论**——包括三个「做了但结论是负面」的模块。
@@ -21,7 +21,7 @@ echo "DEEPSEEK_API_KEY=sk-..." > ~/.config/agent-from-scratch/env
 chmod 600 ~/.config/agent-from-scratch/env
 
 pip install -r requirements.txt
-python3 -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot -v  # 不调模型，不花钱
+python3 -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot test_sft_data -v  # 不调模型，不花钱
 python3 agent.py                       # 跑一次任务
 python3 experiment.py 10               # 跑对照实验
 ```
@@ -681,6 +681,35 @@ v4-pro 的 Aider 跑法中途 DeepSeek 余额用完（HTTP 402），程序按设
   最贵的单题 flash 约 40 万 token、v4-pro 约 66 万 token，是中位数的十几倍，长尾来自反复跑测试、反复改。
 - **局限**：每题只跑 1 次，单题对错有偶然性；只覆盖 Python / Go / C++，没装工具链的三种语言里包括评测集公认更难的部分；
   Exercism 的题目公开多年，很可能出现在模型训练数据里。四组合计 ¥48.6（DeepSeek 余额付费，未用任何免费额度）。
+
+### 模块 11（进行中）：用 harness 产生的轨迹微调开源模型
+
+做法：让 deepseek-flash 在另外一批题上做题，只留测试通过的完整过程，去训练 Qwen3.5-9B（QLoRA），
+再用同一套 Aider 跑法在 Polyglot 94 道上比较训练前后。目前做完了基线和训练数据，**还没有训练结果**。
+
+**训练前的基线**（Kaggle 2×T4 + vLLM，不开思考，每题 1 次，约 7 小时）：
+
+| 模型 | Python 34 | Go 36 | C++ 24 | 合计 | 第一次就过 | 每题 token 中位数 |
+|---|---|---|---|---|---|---|
+| Qwen3.5-9B | 13 | 14 | 5 | **32/94** | 11 | 276.0k |
+| deepseek-flash（老师） | 34 | 33 | 23 | **90/94** | 56 | 55.0k |
+
+9B 有 35 次在最后一次机会里用完了 20 步，9 次把对话撑过了 32k 上限；flash 这两种情况都是 0 次。
+
+**训练题和测试题分开**：训练题是 Exercism（MIT 许可）里不在 Polyglot 任何语言中出现的 144 道，题目说明相同的也排除。
+flash 每题做 3 次，432 次里通过 424 次，花费 ¥8.77。
+
+**测试通过不等于值得学**（`sft_data.py`）。424 条通过的轨迹最后只留 304 条：
+
+- 4 条是**钻测试的空子**：题目没写清返回格式，模型就返回一个「和谁比都相等」的对象（重写 `__eq__`，同时等于字典、元组和多种报错文字）。
+  测试全过，但这是在猜测试，不是在解题。
+- 112 条写了临时测试文件。这个跑法不能执行命令，这些文件永远跑不了，学了只会多花步数。
+- 4 条没正常收尾、参数损坏或超长。
+
+这也是对上面 Polyglot 分数的一个提醒：那四组运行没有保存轨迹，**无法回头检查里面有没有同类写法**。
+
+转换时还逐回合核对：评测时发给模型的提示词，必须正好是训练文本的前缀。Qwen 的模板对最后一条用户消息前后的回合渲染不同，
+所以两次机会的轨迹只训练第二次，第一次的错误答案只当上下文。
 
 ## 踩过并修掉的问题
 

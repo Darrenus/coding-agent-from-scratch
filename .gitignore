@@ -6,3 +6,4 @@ results/_work/
 results/_ledger.jsonl
 results/*.log
 results/traces/
+results/sft/
