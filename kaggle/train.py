@@ -156,6 +156,25 @@ def register_attention(log=print, block=512):
     return state
 
 
+def slim(model):
+    """省显存：词嵌入（24.8 万 × 4096，约 1.9GB）放到内存里查，图像部分用不到，直接去掉。两者都不训练。"""
+    import torch
+
+    class HostEmbedding(torch.nn.Module):
+        def __init__(self, old):
+            super().__init__()
+            self.weight = torch.nn.Parameter(old.weight.data.cpu(), requires_grad=False)
+
+        def forward(self, ids):
+            return torch.nn.functional.embedding(ids.cpu(), self.weight).to(ids.device)
+
+    model.set_input_embeddings(HostEmbedding(model.get_input_embeddings()))
+    if hasattr(model.model, "visual"):
+        model.model.visual = None
+    if torch.cuda.is_available():
+        torch.cuda.empty_cache()
+
+
 def load_data():
     data = {}
     for split in ("train", "val"):
@@ -210,6 +229,7 @@ def worker():
         quantization_config=BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                                                bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.float16))
     model.requires_grad_(False)
+    slim(model)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
     model = get_peft_model(model, LoraConfig(r=CONFIG["rank"], lora_alpha=CONFIG["alpha"], lora_dropout=0.0,
                                              target_modules=TARGETS))
