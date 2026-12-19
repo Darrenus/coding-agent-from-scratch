@@ -21,7 +21,7 @@ import time
 CONFIG = {
     "model": "Qwen/Qwen3.5-9B",
     "revision": "c202236235762e1c871ad0ccb60c8ee5ba337b9a",
-    "smoke": True,
+    "smoke": False,
     "epochs": 3,
     "batch": 4,                 # 每次更新用几条样本（两张卡合计）
     "lr": 1e-4,
@@ -265,7 +265,7 @@ def worker():
         dist.barrier()
 
     opt = torch.optim.AdamW(params, lr=CONFIG["lr"], weight_decay=0.0)
-    scaler = torch.amp.GradScaler("cuda", init_scale=2.0 ** 12)
+    scaler = torch.amp.GradScaler("cuda", init_scale=2.0 ** 9)      # 试训从 4096 起步，连跳 3 步降到 512 才稳
     train, val = data["train"], data["val"]
     epochs = CONFIG["epochs"]
     if CONFIG["smoke"]:
