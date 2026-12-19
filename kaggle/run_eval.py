@@ -25,7 +25,10 @@ CONFIG = {
     "max_model_len": 32768,
     # 训练前后必须用同一版 agent。基线是 a7ad3fe 跑的；23ca73f 的 agent 代码和它相同，只多了微调后模型的配置
     "repo_commit": "23ca73f",
-    "lora": None,                     # 微调后：{"name": "qwen3.5-9b-ft", "path": "/kaggle/input/**/adapter-epoch3"}
+    # vLLM 也要锁：每晚版一天就变了 31 个提交，不锁的话训练前后连推理引擎都不同。这是基线那次装到的版本
+    "vllm": ("0.36.0rc1.dev380+g4dbe93475", "4dbe93475803b425ffe13c73eba395571152ee62"),
+    # 基线是 None。第 1 轮是按 27 条验证样本的损失选的（0.4530 / 0.4552 / 0.4713），没有看评测分数
+    "lora": {"name": "qwen3.5-9b-ft", "path": "/kaggle/input/**/adapter-epoch1"},
     "deadline_hours": 10.5,
 }
 # ────────────────────────────────────────────────────────────
@@ -98,8 +101,9 @@ log(f"配置：{json.dumps(CONFIG, ensure_ascii=False)}")
 sh("nvidia-smi --query-gpu=name,memory.total --format=csv; c++ --version | head -1; python --version", check=False)
 
 # 1. vLLM（Qwen3.5 需要主分支，用 nightly 轮子），装完马上后台起服务
-sh("pip install -q uv && uv pip install --system -q vllm --torch-backend=auto "
-   "--extra-index-url https://wheels.vllm.ai/nightly")
+sh(f"pip install -q uv && uv pip install --system -q 'vllm=={CONFIG['vllm'][0]}' --torch-backend=auto "
+   f"--extra-index-url https://wheels.vllm.ai/{CONFIG['vllm'][1]}")
+sh("pip list 2>/dev/null | grep -iE '^(vllm|torch|transformers) '", check=False)
 serve = (f"vllm serve {CONFIG['model']} --served-model-name {CONFIG['served']} --dtype half "
          f"--tensor-parallel-size 2 --max-model-len {CONFIG['max_model_len']} --gpu-memory-utilization 0.92 "
          f"--max-num-seqs {max(CONFIG['shards'], 2)} --language-model-only "
