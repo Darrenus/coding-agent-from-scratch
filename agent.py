@@ -26,6 +26,8 @@ TOOL_DESC = "detailed"       # "detailed" 写清用途 / "short" 一句话
 # ── 模块 12 ── 默认都关：开了会改变系统提示或流程，和以前的实验就不可比了
 PROJECT_RULES = os.environ.get("AGENT_RULES") == "1"    # 把工作区的 AGENTS.md / CLAUDE.md 拼进系统提示
 HOOKS = None                 # 见 extensions.py；命令行用 AGENT_HOOKS=配置文件路径 打开
+SKILLS = None                # extensions.load_skills() 的返回值；命令行用 AGENT_SKILLS=技能目录 打开
+SKILLS_INLINE = False        # True = 把所有技能正文直接放进系统提示（实验里的对照组）
 MAX_STOP_BLOCKS = 3          # 收尾最多被 Hook 打回几次，防止永远停不下来
 
 MAIN_TOOLS = None      # None = 全部工具；设成集合可限制主 agent（用于消融）
@@ -51,6 +53,8 @@ WORKSPACE = os.path.realpath(os.environ.get("AGENT_WORKSPACE", "."))
 assert os.path.isabs(WORKSPACE) and WORKSPACE != os.sep, f"WORKSPACE 不合法: {WORKSPACE!r}"
 if os.environ.get("AGENT_HOOKS"):
     HOOKS = extensions.load_hooks(os.environ["AGENT_HOOKS"], WORKSPACE)
+if os.environ.get("AGENT_SKILLS"):
+    SKILLS = extensions.load_skills(os.environ["AGENT_SKILLS"])
 
 DENY_PATTERNS = (".env", ".git/", "id_rsa", ".pem", ".key", "credential", ".netrc")
 
@@ -361,6 +365,34 @@ def run_tests():
     ]
     return "\n".join(kept) or "(没有输出)"
 
+# 不放进 TOOLS：工具列表会原样发给模型，多一个工具，以前的实验就不可比了。只有配了技能才追加。
+LOAD_SKILL = {"type": "function", "function": {
+    "name": "load_skill",
+    "description": "读取一个技能的正文（某一类任务的操作说明）。技能的名字和适用场景见系统提示。",
+    "parameters": {"type": "object", "required": ["name"], "properties": {
+        "name": {"type": "string", "description": "技能名"},
+        "file": {"type": "string", "description": "技能里的附件路径，省略表示读正文"}}}}}
+
+
+def _on_demand_skills():
+    return bool(SKILLS) and not SKILLS_INLINE
+
+
+def _find_tool(name):
+    if name == "load_skill" and _on_demand_skills():
+        return lambda name, file=None: extensions.read_skill(SKILLS, name, file)
+    return TOOL_REGISTRY.get(name)
+
+
+def _skills_prompt():
+    if not SKILLS or _depth:                # 子 agent 只读、只回答问题，用不到
+        return ""
+    if SKILLS_INLINE:
+        return "\n\n下面是这个项目各类任务的操作说明：\n\n" + "\n\n".join(
+            f"# {name}（{skill['description']}）\n\n{skill['body']}" for name, skill in SKILLS.items())
+    return extensions.skills_index(SKILLS)
+
+
 def _hooks(event, calls, *args):
     return extensions.run_hooks(HOOKS, event, WORKSPACE, *args, deny_read=_denied_reads(), calls=calls)
 
@@ -390,14 +422,15 @@ def run_tool_with_hooks(name, arguments_json, approve, blocks, calls):
 
 def run_tool(name, arguments_json):
     """执行一次工具调用。永远返回字符串，永远不抛异常。"""
-    if name not in TOOL_REGISTRY:
+    fn = _find_tool(name)
+    if fn is None:
         return f"错误：没有名为 {name} 的工具。"
     try:
         args = json.loads(arguments_json)
     except json.JSONDecodeError as exc:
         return f"错误：工具 {name} 的参数不是合法的 JSON：{exc}。请重新发起这次调用。"
     try:
-        return TOOL_REGISTRY[name](**args)
+        return fn(**args)
     except Exception as exc:
         return f"错误：{type(exc).__name__}: {exc}"
 
@@ -660,6 +693,8 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
         tools = [_with_short_description(t) for t in tools]
     elif TOOL_DESC != "detailed":
         raise ValueError(f"TOOL_DESC 只能是 detailed 或 short，收到 {TOOL_DESC!r}")
+    if _on_demand_skills() and _depth == 0:
+        tools = tools + [LOAD_SKILL]
     user_content = task
     if repo_map and history is None:
         mapping = build_repo_map(task)
@@ -671,7 +706,7 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
     if history is None:
         # 子 agent 只读、只回答问题，用不到改代码的规则
         rules = extensions.load_rules(WORKSPACE) if PROJECT_RULES and _depth == 0 else ""
-        messages = [{"role": "system", "content": SYSTEM_PROMPT + rules}]
+        messages = [{"role": "system", "content": SYSTEM_PROMPT + rules + _skills_prompt()}]
     else:
         messages = list(history)
     messages.append({"role": "user", "content": user_content})
@@ -745,7 +780,7 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
             if verbose:
                 print(f"[{step}] → {name}({arguments[:160]})")
 
-            if allowed_tools is not None and name not in allowed_tools:
+            if allowed_tools is not None and name not in {t["function"]["name"] for t in tools}:
                 tool_result = f"错误：子 agent 没有调用 {name} 的权限。"
             else:
                 tool_result = run_tool_with_hooks(name, arguments, approve, hook_blocks, trace)

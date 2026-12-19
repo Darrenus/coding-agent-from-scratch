@@ -231,6 +231,70 @@ class ExperimentTests(Workspace):
         self.assertEqual(X.run_hooks(R.HOOKS, "Stop", self.dir), (False, ""))
 
 
+SKILL = "---\nname: add-x\ndescription: 加 x 时使用\n---\n第一步：做 x\n"
+
+
+class SkillTests(AgentLoopTests):
+    def setUp(self):
+        super().setUp()
+        self.folder = os.path.join(self.dir, "skills")
+        os.makedirs(os.path.join(self.folder, "add-x", "ref"))
+        self.write("skills/add-x/SKILL.md", SKILL)
+        self.write("skills/add-x/ref/more.md", "附件内容")
+        self.skills = X.load_skills(self.folder)
+
+    def load(self, **args):
+        return {"role": "assistant", "content": "", "tool_calls": [{"id": "1", "function": {
+            "name": "load_skill", "arguments": json.dumps(args)}}]}
+
+    def names(self, **settings):
+        with mock.patch.multiple(A, WORKSPACE=self.dir, REPO_MAP=False, **settings), \
+                mock.patch.object(A, "call_model", return_value=(self.DONE, {})) as call:
+            out = A.run_agent("任务", verbose=False, approve=A.always_approve)
+        return [t["function"]["name"] for t in call.call_args[0][1]], out["messages"][0]["content"]
+
+    def test_default_request_is_unchanged(self):
+        names, system = self.names()
+        self.assertEqual(names, [t["function"]["name"] for t in A.TOOLS])
+        self.assertNotIn("load_skill", names)
+        self.assertEqual(system, A.SYSTEM_PROMPT)
+
+    def test_only_the_description_is_in_the_prompt(self):
+        names, system = self.names(SKILLS=self.skills)
+        self.assertIn("load_skill", names)
+        self.assertIn("加 x 时使用", system)
+        self.assertNotIn("第一步", system)
+
+    def test_inline_puts_the_body_in_and_adds_no_tool(self):
+        names, system = self.names(SKILLS=self.skills, SKILLS_INLINE=True)
+        self.assertNotIn("load_skill", names)
+        self.assertIn("第一步", system)
+
+    def test_model_gets_body_then_attachment(self):
+        _, sent = self.run_agent([self.load(name="add-x"), self.load(name="add-x", file="ref/more.md"), self.DONE],
+                                 SKILLS=self.skills)
+        self.assertIn("第一步", sent[1][-1]["content"])
+        self.assertIn("ref/more.md", sent[1][-1]["content"])
+        self.assertEqual(sent[2][-1]["content"], "附件内容")
+
+    def test_unknown_skill_and_escape_are_errors(self):
+        self.assertIn("add-x", X.read_skill(self.skills, "nope"))
+        self.write("skills/secret", "别看")
+        self.assertIn("没有文件", X.read_skill(self.skills, "add-x", "../secret"))
+
+    def test_sub_agent_has_no_skills(self):
+        with mock.patch.object(A, "_depth", 1):
+            names, system = self.names(SKILLS=self.skills)
+        self.assertNotIn("load_skill", names)
+        self.assertEqual(system, A.SYSTEM_PROMPT)
+
+    def test_broken_skill_is_an_error_not_a_skip(self):
+        for bad in ("没有开头", SKILL.replace("add-x", "别的名字"), SKILL.replace("加 x 时使用", "")):
+            self.write("skills/add-x/SKILL.md", bad)
+            with self.assertRaises(ValueError):
+                X.load_skills(self.folder)
+
+
 class OneAtATimeTests(Workspace):
     EDIT = {"tool": "edit_file", "args": '{"path": "a.py"}', "result": "已修改 a.py"}
     LOG = {"tool": "edit_file", "args": '{"path": "CHANGELOG.md"}', "result": "已修改"}

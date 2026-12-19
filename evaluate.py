@@ -231,14 +231,14 @@ def run_once(task, config, root, max_steps, protocol="agent"):
     files = config.pop("WORKSPACE_FILES", {})       # 这一组额外放进工作区的文件（比如 AGENTS.md）
     if files and not task.fixture:
         raise ValueError("只有用夹具的任务能加文件：其他任务的工作区是共用的真实目录")
+    old_hidden = agent.HIDDEN_TESTS               # 在 _apply 之前记：配置里也可能改 DENY_READ
+    old_runner, old_deny, old_env = agent.TEST_RUNNER, agent.DENY_READ, agent.BASH_ENV
     old = _apply(config)
     workspace = _prepare_workspace(task, root)
     for name, text in files.items():
         with open(os.path.join(workspace, name), "w", encoding="utf-8") as f:
             f.write(text)
     agent.WORKSPACE = os.path.realpath(workspace)
-    old_hidden = agent.HIDDEN_TESTS
-    old_runner, old_deny, old_env = agent.TEST_RUNNER, agent.DENY_READ, agent.BASH_ENV
     agent.HIDDEN_TESTS = (os.path.join(FIXTURES, task.hidden_tests)
         if task.hidden_tests else None)
     if task.polyglot:

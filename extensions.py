@@ -1,4 +1,4 @@
-"""模块 12：项目规则文件和 Hook。默认都不启用（见 agent.py 的 PROJECT_RULES / HOOKS）。
+"""模块 12、13：项目规则文件、Hook、技能。默认都不启用（见 agent.py 的 PROJECT_RULES / HOOKS / SKILLS）。
 
 规则文件（AGENTS.md / CLAUDE.md）拼进系统提示，是「提醒」，模型可能不照做。
 Hook 是到了某个时机由 harness 执行的命令，是「强制」，模型绕不过去。两者差多少，见 rules_experiment.py。
@@ -14,6 +14,15 @@ calls 是此前所有的工具调用 [{"step", "tool", "args", "result"}]（args
     2    拦截，标准错误是给模型看的原因。
     其他 Hook 自己坏了。PreToolUse 和 Stop 按拦截处理（fail-closed）；PostToolUse 时动作已经发生，
          拦不住了，只能如实告诉模型这次检查没有完成。
+
+技能（<目录>/<名字>/SKILL.md）是「用到才读」的操作说明：系统提示里只放名字和一句描述，
+正文由 load_skill 工具按需读取。文件开头要有 name 和 description：
+
+    ---
+    name: add-migration
+    description: 新增或修改数据库表结构时使用……
+    ---
+    正文
 """
 import json
 import os
@@ -26,6 +35,7 @@ import sandbox
 RULE_FILES = ("AGENTS.md", "CLAUDE.md")     # 按顺序找，只用第一个
 MAX_RULES_CHARS = 20000
 EVENTS = ("PreToolUse", "PostToolUse", "Stop")
+MAX_SKILL_CHARS = 20000
 HOOK_TIMEOUT = 30
 MAX_HOOK_OUTPUT = 2000
 
@@ -110,3 +120,54 @@ def run_hooks(hooks, event, workspace, tool="", args=None, result="", deny_read=
                 return True, "\n".join(notes + [why])
             notes.append(why)
     return False, "\n".join(notes)
+
+
+# ── 技能 ──────────────────────────────────────────────────
+
+def load_skills(folder):
+    """读出目录下所有技能，返回 {名字: {"description", "body", "dir"}}。
+
+    写错的技能直接报错，不悄悄跳过：少了一个技能，模型只会表现得「不知道」，很难查到是这里的问题。
+    """
+    found = {}
+    for entry in sorted(os.listdir(folder)):
+        path = os.path.join(folder, entry, "SKILL.md")
+        if not os.path.isfile(path):
+            continue
+        with open(path, encoding="utf-8") as f:
+            match = re.match(r"---\n(.*?)\n---\n(.*)", f.read(), re.S)
+        if not match:
+            raise ValueError(f"{path} 开头缺少 --- 包起来的 name 和 description")
+        head = dict(line.split(":", 1) for line in match.group(1).splitlines() if ":" in line)
+        head = {key.strip(): value.strip() for key, value in head.items()}
+        if head.get("name") != entry or not head.get("description"):
+            raise ValueError(f"{path} 的 name 必须和目录名一致，description 不能为空")
+        found[entry] = {"description": head["description"], "body": match.group(2).strip(),
+                        "dir": os.path.realpath(os.path.join(folder, entry))}
+    return found
+
+
+def skills_index(skills):
+    """放进系统提示的目录：只有名字和描述。"""
+    lines = "\n".join(f"- {name}：{skill['description']}" for name, skill in skills.items())
+    return ("\n\n这个项目有下面这些技能（某一类任务的操作说明）。任务符合哪个描述，就先用 load_skill 读它的正文，"
+            f"再动手；都不符合就不用读：\n\n{lines}")
+
+
+def read_skill(skills, name, file=None):
+    if name not in skills:
+        return f"错误：没有名为 {name} 的技能。可用的有：{'、'.join(skills) or '（无）'}"
+    skill = skills[name]
+    if file is None:
+        others = sorted(os.path.relpath(os.path.join(d, f), skill["dir"])
+                        for d, _, names in os.walk(skill["dir"]) for f in names if f != "SKILL.md")
+        text = skill["body"] + (f"\n\n（这个技能还有附件：{'、'.join(others)}，用 file 参数读取）" if others else "")
+    else:
+        path = os.path.realpath(os.path.join(skill["dir"], file))
+        if not path.startswith(skill["dir"] + os.sep) or not os.path.isfile(path):
+            return f"错误：技能 {name} 里没有文件 {file}"
+        with open(path, encoding="utf-8") as f:
+            text = f.read()
+    if len(text) > MAX_SKILL_CHARS:
+        text = text[:MAX_SKILL_CHARS] + f"\n…（过长，只保留前 {MAX_SKILL_CHARS} 字符）"
+    return text
