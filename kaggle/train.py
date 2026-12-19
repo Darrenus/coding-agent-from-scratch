@@ -103,6 +103,59 @@ def check_adapter():
     server.terminate()
 
 
+def register_attention(log=print, block=512):
+    """接管普通注意力，注册成 "lowmem"。返回一个字典，记录实际用了哪种实现。
+
+    第一次试训时，1.15 万 token 的样本走了 PyTorch 的通用实现，要一次申请「头数 × 长度²」共 8GB，显存不够。
+    这里先用省显存的内核；这张卡上用不了，就按查询位置分块算，每块单独做检查点，显存只和「块 × 长度」成正比。
+    每次只喂一条样本、没有填充，所以只需要因果掩码，不需要 transformers 传进来的掩码。
+    """
+    import torch
+    import torch.nn.functional as F
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+    from torch.utils.checkpoint import checkpoint
+    from transformers import AttentionInterface
+    from transformers.masking_utils import AttentionMaskInterface
+    state = {"mode": None}
+
+    def one_block(q, k, v, start):
+        n, total = q.shape[-2], k.shape[-2]
+        score = (q.float() @ k.float().transpose(-1, -2)) / math.sqrt(q.shape[-1])
+        future = torch.ones(n, total, dtype=torch.bool, device=q.device).triu(start + 1)
+        return (score.masked_fill(future, float("-inf")).softmax(-1) @ v.float()).to(v.dtype)
+
+    def blocks(q, k, v):
+        out = []
+        for a in range(0, q.shape[-2], block):
+            b = min(a + block, q.shape[-2])
+            out.append(checkpoint(one_block, q[..., a:b, :], k[..., :b, :], v[..., :b, :], a, use_reentrant=False))
+        return torch.cat(out, dim=-2)
+
+    def attend(module, query, key, value, attention_mask=None, dropout=0.0, scaling=None, **kwargs):
+        groups = module.num_key_value_groups
+        key, value = key.repeat_interleave(groups, dim=1), value.repeat_interleave(groups, dim=1)
+        query, key = query.to(value.dtype), key.to(value.dtype)
+        with torch.autocast(query.device.type, enabled=False):
+            if state["mode"] is None:
+                try:
+                    with sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+                        F.scaled_dot_product_attention(query[..., :8, :], key[..., :8, :], value[..., :8, :], is_causal=True)
+                    state["mode"] = "efficient"
+                except RuntimeError as exc:
+                    state["mode"] = "blocks"
+                    log(f"省显存内核用不了，改成分块：{str(exc)[:200]}")
+            if state["mode"] == "efficient":
+                with sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+                    out = F.scaled_dot_product_attention(query, key, value, is_causal=True)
+            else:
+                out = blocks(query, key, value)
+        return out.transpose(1, 2).contiguous(), None
+
+    AttentionInterface.register("lowmem", attend)
+    AttentionMaskInterface.register("lowmem", lambda *args, **kwargs: None)
+    return state
+
+
 def load_data():
     data = {}
     for split in ("train", "val"):
@@ -150,9 +203,10 @@ def worker():
     data = {k: [encode(s) for s in v] for k, v in load_data().items()}
     log(f"训练 {len(data['train'])} 条，验证 {len(data['val'])} 条；配置 {json.dumps(CONFIG)}")
 
+    attention = register_attention(log)
     model = AutoModelForImageTextToText.from_pretrained(
         CONFIG["model"], revision=CONFIG["revision"], dtype=torch.float16, device_map={"": rank},
-        attn_implementation="sdpa",
+        attn_implementation="lowmem",
         quantization_config=BitsAndBytesConfig(load_in_4bit=True, bnb_4bit_quant_type="nf4",
                                                bnb_4bit_use_double_quant=True, bnb_4bit_compute_dtype=torch.float16))
     model.requires_grad_(False)
@@ -199,7 +253,7 @@ def worker():
         train, val, epochs = longest[:4] + random.Random(0).sample(longest[4:], 36), val[:8], 1
     steps = epochs * (len(train) // CONFIG["batch"])
     model.train()
-    log(f"训练前验证损失 {evaluate(val):.4f}")
+    log(f"训练前验证损失 {evaluate(val):.4f}（注意力实现：{attention['mode']}）")
     done = skipped = 0
     for epoch in range(epochs):
         order = list(range(len(train)))
