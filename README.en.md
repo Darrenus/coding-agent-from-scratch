@@ -11,9 +11,9 @@ is hand-written, and every design decision has to come with a reason.
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
 247 tests. Three extensions are off by default: a rules file with hooks, on-demand skills, and an MCP client.
 
-> Modules 0–10 and 12–14 are complete; module 11 (fine-tuning) is in progress. Every number below comes from raw data committed under
+> Modules 0–14 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
-> measured** — including three modules whose findings turned out to be negative.
+> measured** — including four modules whose findings turned out to be negative.
 
 ## Running it
 
@@ -829,11 +829,11 @@ v4-pro's Aider run stopped partway when the DeepSeek balance ran out (HTTP 402);
   been public for years and are likely in the models' training data. All four runs cost ¥48.6 together (paid from the
   DeepSeek balance; no free quota used).
 
-### Module 11 (in progress): fine-tuning an open model on the harness's own trajectories
+### Module 11: fine-tuning an open model on the harness's own trajectories — the score fell from 32 to 12
 
 The idea: let deepseek-flash solve a separate set of exercises, keep only complete runs that pass the tests,
 train Qwen3.5-9B on them (QLoRA), then compare before and after on the 94 Polyglot exercises under the same Aider protocol.
-Training is done; **the evaluation after training is still running**.
+The result is **negative**; the reasons are below.
 
 **Baseline before training** (Kaggle 2×T4 + vLLM, thinking off, 1 run per exercise, about 7 hours):
 
@@ -862,6 +862,31 @@ the failed first attempt is context only.
 
 **Training** (Kaggle 2×T4, QLoRA, 277 training and 27 validation samples, 130 minutes): validation loss fell from 0.6403 to **0.4530** after epoch 1, then rose
 to 0.4552 and 0.4713 as it began to overfit. Epoch 1 was picked by a rule fixed before training, without looking at benchmark scores. Lower loss means it imitates the teacher better, not that it solves more.
+
+**Result: fine-tuning made it worse, 32/94 → 12/94.** Same agent commit, same vLLM build, same exercises:
+
+| Qwen3.5-9B | Python 34 | Go 36 | C++ 24 | Total | First try | Recovered after seeing errors | Median tokens | Median steps |
+|---|---|---|---|---|---|---|---|---|
+| before | 13 | 14 | 5 | **32/94** | 11 | 21/83 | 276.0k | 25 |
+| after | 4 | 4 | 4 | **12/94** | 5 | 7/89 | 34.8k | 8 |
+
+Paired by exercise, 24 were lost and 4 gained (p < 0.001). First-try passes fell from 11 to 5, not significant on its own (p = 0.15).
+
+**It learned how the teacher looks, not what the teacher can do.**
+
+- The format did transfer: 55 calls to non-existent tools before training, none after; median steps fell from 25 to 8, close to the teacher.
+- It also learned to **claim it had verified its work**: closing messages saying it traced the cases by hand rose from 1% to 54%, including 55% of those
+  that failed the tests. One said it had traced 25 test cases, all consistent; the code still failed.
+- The training data explains both. Reasoning was 72% of the teacher's text, and I stripped it because the student is evaluated with thinking off.
+  The teacher really had traced the cases there; the student saw only the conclusion, and 150 of 304 samples end with such a claim. Only 25 samples
+  show a fix after seeing errors, and the untrained 9B's habit of retrying, which recovered 21 exercises, was trained away. This explanation comes from reading traces and **has not been tested experimentally**.
+- **Validation loss gave no warning**: it fell from 0.64 to 0.45 while the score collapsed. Loss measures resemblance to the teacher, not correctness.
+
+**A misloaded adapter is ruled out** (`kaggle/check_adapter.py`): recomputing the loss of the 27 validation samples in the evaluation's vLLM build gives 0.6150 before
+training, 0.4501 for epoch 1 and 0.4588 for epoch 3, against 0.6403, 0.4530 and 0.4713 logged in training.
+The order is the same and the gaps are 0.003 to 0.025; training used a 4-bit base and evaluation fp16, so they were never going to be identical.
+
+**Limitations**: 1 run per exercise and only one way of preparing the data. The conclusion is that this data recipe hurts the model, not that fine-tuning is useless.
 
 ### Module 12: rules the model reads, or hooks the harness enforces? — no difference on these two tasks
 
@@ -977,7 +1002,7 @@ All three modules used only deepseek-flash, ¥8.4 in total (including pilots and
 - [x] Module 8 — Reflexion: three fixture generations all failed to push the baseline below 100%; not measurable (see above)
 - [x] Module 9 — sub-agents: isolation works but the total bill is negative; the model never uses it voluntarily
 - [x] Module 10 — switching models and self-calibration: switch effects keep their direction across 4 models while the size varies; the calibration rule leaves the default alone on known models and blocked one change that saved tokens but cost accuracy
-- [ ] Module 11 — fine-tuning Qwen3.5-9B on the harness's own trajectories: training done, evaluation running
+- [x] Module 11 — fine-tuning Qwen3.5-9B on the harness's own trajectories: 32/94 fell to 12/94. With the teacher's reasoning stripped, the student learned to claim verification, not to verify
 - [x] Module 12 — rules file and hooks: written rules are followed, no measurable difference between the two; compliance costs 142% more tokens
 - [x] Module 13 — on-demand skills: always the right one, never a wrong one, as accurate as all-in-prompt with 30% fewer tokens
 - [x] Module 14 — minimal MCP client: 40 extra tools leave accuracy unchanged and add 107% tokens
