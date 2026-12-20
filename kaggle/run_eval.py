@@ -27,8 +27,11 @@ CONFIG = {
     "repo_commit": "23ca73f",
     # vLLM 也要锁：每晚版一天就变了 31 个提交，不锁的话训练前后连推理引擎都不同。这是基线那次装到的版本
     "vllm": ("0.36.0rc1.dev380+g4dbe93475", "4dbe93475803b425ffe13c73eba395571152ee62"),
-    # 基线是 None。第 1 轮是按 27 条验证样本的损失选的（0.4530 / 0.4552 / 0.4713），没有看评测分数
-    "lora": {"name": "qwen3.5-9b-ft", "path": "/kaggle/input/**/adapter-epoch1"},
+    # 基线是 None。轮次都按验证损失选，没有看评测分数：
+    #   第一版数据（去掉老师的思考）用第 1 轮：0.4530 / 0.4552 / 0.4713，结果在 polyglot-qwen3.5-9b-ft-aider.jsonl
+    #   第二版数据（保留思考）用第 2 轮：0.7291 / 0.7199 / 0.7261，跑完改名为 polyglot-qwen3.5-9b-ft-think-aider.jsonl
+    # 两版的验证集不同，损失不能互相比。名字不变，因为锁定的 agent 版本里只登记了这一个
+    "lora": {"name": "qwen3.5-9b-ft", "path": "/kaggle/input/**/adapter-epoch2"},
     "deadline_hours": 10.5,
 }
 # ────────────────────────────────────────────────────────────
