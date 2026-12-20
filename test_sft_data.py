@@ -71,6 +71,17 @@ class BuildTests(unittest.TestCase):
         text, _ = self.spans(HEAD + [call("read_file", path="x.py"), tool("SRC"), DONE])
         self.assertNotIn("secret", text)
 
+    def test_think_puts_reasoning_before_content_and_trains_it(self):
+        text, spans = S.build(S.clean(HEAD + [call("read_file", path="x.py"), tool("SRC"),
+                                              {**DONE, "reasoning_content": f"想 {S.HERE}/x"}], think=True), render)
+        parts = [text[a:b] for a, b in spans]
+        self.assertIn("secret", parts[0])
+        self.assertIn("想 /workspace/x\n\ndone", parts[1])
+
+    def test_think_tag_in_content_is_an_error(self):
+        with self.assertRaises(ValueError):
+            S.clean([{**DONE, "reasoning_content": "a</think>b"}], think=True)
+
     def test_local_path_removed(self):
         text, _ = self.spans(HEAD + [call("read_file", path="x.py"), tool(f"错误：'{S.HERE}/results/x'"), DONE])
         self.assertNotIn(S.HERE, text)

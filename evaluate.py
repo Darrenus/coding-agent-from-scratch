@@ -240,6 +240,7 @@ def run_once(task, config, root, max_steps, protocol="agent"):
         raise ValueError("只有用夹具的任务能加文件：其他任务的工作区是共用的真实目录")
     old_hidden = agent.HIDDEN_TESTS               # 在 _apply 之前记：配置里也可能改 DENY_READ
     old_runner, old_deny, old_env = agent.TEST_RUNNER, agent.DENY_READ, agent.BASH_ENV
+    old_workspace = agent.WORKSPACE
     old = _apply(config)
     workspace = _prepare_workspace(task, root)
     for name, text in files.items():
@@ -268,6 +269,7 @@ def run_once(task, config, root, max_steps, protocol="agent"):
         _apply(old)
         agent.HIDDEN_TESTS = old_hidden
         agent.TEST_RUNNER, agent.DENY_READ, agent.BASH_ENV = old_runner, old_deny, old_env
+        agent.WORKSPACE = old_workspace
     verified = _verify(task, workspace)
     answer = out["answer"] or ""
     if verified is not None:

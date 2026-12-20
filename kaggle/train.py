@@ -273,6 +273,11 @@ def worker():
         train, val, epochs = longest[:4] + random.Random(0).sample(longest[4:], 36), val[:8], 1
     steps = epochs * (len(train) // CONFIG["batch"])
     model.train()
+    # 先拿最长的一条走一遍前向和反向：显存不够就现在报错，而不是训到一半才撞上
+    probe = max(train, key=lambda s: len(s["ids"]))
+    scaler.scale(loss_sum(probe) / probe["n"]).backward()
+    opt.zero_grad(set_to_none=True)
+    log(f"最长样本 {len(probe['ids']):,} token 装得下，显存峰值 {torch.cuda.max_memory_allocated() / 2**30:.1f} GB")
     log(f"训练前验证损失 {evaluate(val):.4f}（注意力实现：{attention['mode']}）")
     done = skipped = 0
     for epoch in range(epochs):

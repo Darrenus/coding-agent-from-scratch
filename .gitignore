@@ -7,3 +7,4 @@ results/_ledger.jsonl
 results/*.log
 results/traces/
 results/sft/
+results/sft-think/

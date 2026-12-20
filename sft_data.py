@@ -1,6 +1,6 @@
 """模块 11：把通过测试的轨迹转成微调数据（拒绝采样的「拒绝」就在这里）。
 
-    uv run --no-project --with transformers --with jinja2 python sft_data.py <分词器目录或模型名>
+    uv run --no-project --with transformers --with jinja2 python sft_data.py <分词器目录或模型名> [think]
 
 每条轨迹出一个样本：{"id", "split", "text", "spans", "tokens", "trained"}。
 text 是用学生模型自己的对话模板渲染出的整段文字，spans 是要算损失的字符区间，其余部分只当上下文。
@@ -9,7 +9,10 @@ text 是用学生模型自己的对话模板渲染出的整段文字，spans 是
 1. 训练时看到的文字必须和评测时一模一样。Qwen 模板对「最后一条 user 之前」和「之后」的 assistant
    渲染不同（后者多一个空的 <think> 块），所以只训练最后一条 user 之后的回合，并且逐回合核对：
    评测时发给模型的提示词，必须正好是训练文本的前缀。
-2. 老师（DeepSeek）的 reasoning_content 要去掉：学生评测时不开思考。
+2. 老师（DeepSeek）的 reasoning_content 怎么处理。学生评测时不开思考，第一版因此直接去掉，结果 32/94 掉到 12/94：
+   学生只看到老师的结论，学会了声称「已逐例推演」，没学会推演（见 README 模块 11）。
+   第二版（think）把它原样放进正文，排在回答和工具调用前面；评测设置不用变。另外把「第一次没过、
+   看报错后改对」的样本重复 REPEAT_FIXES 份：这类只有二十来条，而训练前的模型很多题靠这一步救回来。
 3. 测试通过不等于值得学：见 reject()。
 """
 import collections
@@ -23,6 +26,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROWS = os.path.join(HERE, "results", "train-deepseek-flash-aider.jsonl")
 TRACES = os.path.join(HERE, "results", "traces")
 OUT = os.path.join(HERE, "results", "sft")
+OUT_THINK = os.path.join(HERE, "results", "sft-think")
+REPEAT_FIXES = 3
 MAX_TOKENS = 16384
 VAL_PERCENT = 10
 
@@ -61,11 +66,15 @@ def reject(row, messages):
     return None
 
 
-def clean(messages):
-    """去掉老师的思考过程、多余字段和本机路径；工具参数从 JSON 字符串转成字典（模板要的是字典）。"""
+def clean(messages, think=False):
+    """去掉多余字段和本机路径；老师的思考过程去掉，或者（think）接在正文前面。工具参数从 JSON 字符串转成字典（模板要的是字典）。"""
     out = []
     for m in messages:
-        new = {"role": m["role"], "content": (m.get("content") or "").replace(HERE, "/workspace")}
+        parts = [m.get("reasoning_content") if think else "", m.get("content")]
+        content = "\n\n".join(p.strip() if think else p for p in parts if p and p.strip())
+        if "think>" in content:                 # 模板会把 </think> 前面的文字当成思考丢掉
+            raise ValueError("正文里出现了 think 标签")
+        new = {"role": m["role"], "content": content.replace(HERE, "/workspace")}
         if m.get("tool_calls"):
             new["tool_calls"] = [{"type": "function", "function": {
                 "name": c["function"]["name"], "arguments": json.loads(c["function"]["arguments"])}}
@@ -113,10 +122,11 @@ def split_of(task):
     return "val" if int(hashlib.sha256(slug.encode()).hexdigest(), 16) % 100 < VAL_PERCENT else "train"
 
 
-def main(tokenizer_path):
+def main(tokenizer_path, think=False):
+    out_dir = OUT_THINK if think else OUT
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(tokenizer_path)
-    os.makedirs(OUT, exist_ok=True)
+    os.makedirs(out_dir, exist_ok=True)
     dropped, kept = collections.Counter(), []
     with open(ROWS, encoding="utf-8") as f:
         rows = [json.loads(line) for line in f]
@@ -131,7 +141,7 @@ def main(tokenizer_path):
         def render(messages, generation_prompt):
             return tok.apply_chat_template(messages, tools=trace["tools"], tokenize=False,
                                            add_generation_prompt=generation_prompt, enable_thinking=False)
-        text, spans = build(clean(trace["messages"]), render)
+        text, spans = build(clean(trace["messages"], think), render)
         offsets = tok(text, add_special_tokens=False, return_offsets_mapping=True)["offset_mapping"]
         trained = sum(any(a <= s and e <= b for a, b in spans) for s, e in offsets)
         if len(offsets) > MAX_TOKENS:
@@ -141,20 +151,23 @@ def main(tokenizer_path):
             dropped["没有可训练的回合"] += 1
             continue
         kept.append({"id": f"{row['task']}#{row['rep']}", "split": split_of(row["task"]), "text": text,
-                     "spans": spans, "tokens": len(offsets), "trained": trained})
+                     "spans": spans, "tokens": len(offsets), "trained": trained,
+                     "fix": len(row["tests_outcomes"]) > 1})
     for split in ("train", "val"):
         part = [k for k in kept if k["split"] == split]
-        with open(os.path.join(OUT, f"{split}.jsonl"), "w", encoding="utf-8") as f:
+        if think and split == "train":          # 验证集不重复，否则损失没法解释
+            part += [k for k in part if k["fix"]] * (REPEAT_FIXES - 1)
+        with open(os.path.join(out_dir, f"{split}.jsonl"), "w", encoding="utf-8") as f:
             f.writelines(json.dumps(k, ensure_ascii=False) + "\n" for k in part)
         lens = sorted(k["tokens"] for k in part)
         langs = collections.Counter(k["id"].split("/")[0] for k in part)
-        print(f"{split:<6} {len(part)} 条，{len({k['id'].split('#')[0] for k in part})} 道题 {dict(langs)}；"
+        print(f"{split:<6} {len(part)} 条（看报错后改对的 {sum(k['fix'] for k in part)} 条），{len({k['id'].split('#')[0] for k in part})} 道题 {dict(langs)}；"
               f"token 中位数 {lens[len(lens) // 2]:,}、九成 {lens[len(lens) * 9 // 10]:,}、最长 {lens[-1]:,}；"
               f"合计 {sum(lens):,}，其中算损失 {sum(k['trained'] for k in part):,}")
     print("丢弃：" + "；".join(f"{why} {n}" for why, n in dropped.most_common()))
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2:
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["think"]):
         sys.exit(__doc__)
-    main(sys.argv[1])
+    main(sys.argv[1], think=len(sys.argv) == 3)
