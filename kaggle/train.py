@@ -137,8 +137,9 @@ def register_attention(log=print, block=512):
         query, key = query.to(value.dtype), key.to(value.dtype)
         with torch.autocast(query.device.type, enabled=False):
             if state["mode"] is None:
+                # 试探不能留下梯度记录：第一次前向在检查点里，重算时不再试探，保存的张量数会对不上
                 try:
-                    with sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
+                    with torch.no_grad(), sdpa_kernel(SDPBackend.EFFICIENT_ATTENTION):
                         F.scaled_dot_product_attention(query[..., :8, :], key[..., :8, :], value[..., :8, :], is_causal=True)
                     state["mode"] = "efficient"
                 except RuntimeError as exc:
