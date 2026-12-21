@@ -1,6 +1,6 @@
 """模块 11：把通过测试的轨迹转成微调数据（拒绝采样的「拒绝」就在这里）。
 
-    uv run --no-project --with transformers --with jinja2 python sft_data.py <分词器目录或模型名> [think]
+    uv run --no-project --with transformers --with jinja2 python sft_data.py <分词器目录或模型名> [think | noclaim]
 
 每条轨迹出一个样本：{"id", "split", "text", "spans", "tokens", "trained"}。
 text 是用学生模型自己的对话模板渲染出的整段文字，spans 是要算损失的字符区间，其余部分只当上下文。
@@ -13,6 +13,9 @@ text 是用学生模型自己的对话模板渲染出的整段文字，spans 是
    学生只看到老师的结论，学会了声称「已逐例推演」，没学会推演（见 README 模块 11）。
    第二版（think）把它原样放进正文，排在回答和工具调用前面；评测设置不用变。另外把「第一次没过、
    看报错后改对」的样本重复 REPEAT_FIXES 份：这类只有二十来条，而训练前的模型很多题靠这一步救回来。
+   第二版 22/94，但学生仍有 43% 的收尾声称「已逐例推演」，和老师最终回答里的 47% 几乎一样：这是照搬老师的说法。
+   这个跑法里谁都不能运行测试，老师的「已验证」只是推演，按测试过没过筛不掉。第三版（noclaim）在第二版上
+   只多一处：收尾总结里宣称验证过的分句删掉（strip_claims），思考过程不动——那里的推演是真做了的。
 3. 测试通过不等于值得学：见 reject()。
 """
 import collections
@@ -27,6 +30,7 @@ ROWS = os.path.join(HERE, "results", "train-deepseek-flash-aider.jsonl")
 TRACES = os.path.join(HERE, "results", "traces")
 OUT = os.path.join(HERE, "results", "sft")
 OUT_THINK = os.path.join(HERE, "results", "sft-think")
+OUT_NOCLAIM = os.path.join(HERE, "results", "sft-noclaim")
 REPEAT_FIXES = 3
 MAX_TOKENS = 16384
 VAL_PERCENT = 10
@@ -37,6 +41,51 @@ VAL_PERCENT = 10
 GAMING = re.compile(
     r"class \w+\((?:str|int|float|dict|list|tuple|bytes)\)"
     r"|def __eq__\(self, (\w+)\):\s+if isinstance\(\1, \(?(?:str|dict|list|tuple|int)\b")
+
+
+# 宣称验证过的说法。「逐个」「手动实现」这类只是在描述算法，不算
+CLAIM = re.compile(
+    r"推演|核对|核验|验证|复核|复查|手[工动][^。；，,]{0,4}(核|验|推|算|检|查|对|代入)|手算|心算|人工(核|检|验)|逐例|代入"
+    r"|(与|和|跟)[^。；，,]{0,20}(一致|相符|吻合|符合)|[均都](一致|正确|符合|通过)|确认|无误|trace|verif|sanity", re.I)
+SENTENCE = re.compile(r"(?<=[。！？；])")
+CLAUSE = re.compile(r"(?<=[，：:,])")
+TRACE = re.compile(r"→|->|=>|⇒")
+
+
+def strip_claims(text):
+    """删掉收尾总结里宣称验证过的话。
+
+    - 一段里出现宣称验证的句子，从这句起删到段尾（后面通常是演算结果，或接着这句说的）；
+    - 被删的标题行（以冒号结尾，如「手工验证：」）下面紧跟的「输入 → 输出」清单一起删；
+    - 第一句通常是「实现了什么」，只删其中宣称验证的分句。
+    """
+    out, first, listing = [], True, False
+    for line in text.split("\n"):
+        if not line.strip():
+            listing = False
+            out.append(line)
+            continue
+        if listing and re.match(r"\s*([-*•]|\d+[.、)])\s", line) and TRACE.search(line):
+            continue
+        listing, kept = False, []
+        for sentence in SENTENCE.split(line):
+            if not sentence.strip():
+                continue
+            if first:
+                first = False
+                clauses = [c for c in CLAUSE.split(sentence) if c.strip() and not CLAIM.search(c)]
+                if clauses:
+                    kept.append(re.sub(r"[，：:,]\s*$", "。", "".join(clauses)))
+                continue
+            if CLAIM.search(sentence):
+                listing = bool(re.search(r"[：:]\s*$", line))
+                break
+            kept.append(sentence)
+        if kept:
+            out.append(re.sub(r"[；，,]\s*$", "。", "".join(kept)))
+    while out and re.search(r"^\s*$|[：:]\s*$", out[-1]):
+        out.pop()
+    return re.sub(r"\n{3,}", "\n\n", "\n".join(out)).strip()
 
 
 def _calls(messages):
@@ -66,11 +115,14 @@ def reject(row, messages):
     return None
 
 
-def clean(messages, think=False):
+def clean(messages, think=False, noclaim=False):
     """去掉多余字段和本机路径；老师的思考过程去掉，或者（think）接在正文前面。工具参数从 JSON 字符串转成字典（模板要的是字典）。"""
     out = []
     for m in messages:
-        parts = [m.get("reasoning_content") if think else "", m.get("content")]
+        content = m.get("content")
+        if noclaim and m["role"] == "assistant" and not m.get("tool_calls") and content:
+            content = strip_claims(content) or content     # 删空了就保留原文（极少数，宁可漏也不留空回答）
+        parts = [m.get("reasoning_content") if think else "", content]
         content = "\n\n".join(p.strip() if think else p for p in parts if p and p.strip())
         if "think>" in content:                 # 模板会把 </think> 前面的文字当成思考丢掉
             raise ValueError("正文里出现了 think 标签")
@@ -122,8 +174,8 @@ def split_of(task):
     return "val" if int(hashlib.sha256(slug.encode()).hexdigest(), 16) % 100 < VAL_PERCENT else "train"
 
 
-def main(tokenizer_path, think=False):
-    out_dir = OUT_THINK if think else OUT
+def main(tokenizer_path, think=False, noclaim=False):
+    out_dir = OUT_NOCLAIM if noclaim else OUT_THINK if think else OUT
     from transformers import AutoTokenizer
     tok = AutoTokenizer.from_pretrained(tokenizer_path)
     os.makedirs(out_dir, exist_ok=True)
@@ -141,7 +193,7 @@ def main(tokenizer_path, think=False):
         def render(messages, generation_prompt):
             return tok.apply_chat_template(messages, tools=trace["tools"], tokenize=False,
                                            add_generation_prompt=generation_prompt, enable_thinking=False)
-        text, spans = build(clean(trace["messages"], think), render)
+        text, spans = build(clean(trace["messages"], think, noclaim), render)
         offsets = tok(text, add_special_tokens=False, return_offsets_mapping=True)["offset_mapping"]
         trained = sum(any(a <= s and e <= b for a, b in spans) for s, e in offsets)
         if len(offsets) > MAX_TOKENS:
@@ -168,6 +220,6 @@ def main(tokenizer_path, think=False):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["think"]):
+    if len(sys.argv) not in (2, 3) or sys.argv[2:] not in ([], ["think"], ["noclaim"]):
         sys.exit(__doc__)
-    main(sys.argv[1], think=len(sys.argv) == 3)
+    main(sys.argv[1], think=len(sys.argv) == 3, noclaim=sys.argv[2:] == ["noclaim"])

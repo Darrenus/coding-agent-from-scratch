@@ -82,6 +82,34 @@ class BuildTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             S.clean([{**DONE, "reasoning_content": "a</think>b"}], think=True)
 
+    def test_claims_removed_description_kept(self):
+        text = ("已实现 `f`：用滑动窗口求最大乘积；只用标准库。\n\n"
+                "验证方式：我手工核对了示例，`63915`/3 → 162，均一致。另外留下了空文件 `x.cpp`。")
+        self.assertEqual(S.strip_claims(text), "已实现 `f`：用滑动窗口求最大乘积；只用标准库。")
+
+    def test_claim_clause_in_first_sentence_removed(self):
+        self.assertEqual(S.strip_claims("已实现并核对 `valid`，它去掉空格后按 Luhn 规则求和；两个示例均已核对。"),
+                         "它去掉空格后按 Luhn 规则求和。")
+
+    def test_trace_list_under_claim_header_removed(self):
+        text = "实现完成。\n- 按 3→Pling、5→Plang 追加。\n\n手工验证：\n- `28` → `Plong`\n- `34` → `34`"
+        self.assertEqual(S.strip_claims(text), "实现完成。\n- 按 3→Pling、5→Plang 追加。")
+
+    def test_describing_the_algorithm_is_not_a_claim(self):
+        text = "已实现 `egg_count`。它逐个右移，手动统计 1 的个数，不调用库函数。"
+        self.assertEqual(S.strip_claims(text), text)
+
+    def test_noclaim_only_touches_final_replies(self):
+        thinking = {**call("read_file", path="x.py"), "content": "先手工核对一下", "reasoning_content": "逐例推演：1→1"}
+        final = {**DONE, "content": "改好了。我逐例推演过，均一致。", "reasoning_content": "推演 2→4"}
+        out = S.clean(HEAD + [thinking, tool("SRC"), final], think=True, noclaim=True)
+        self.assertEqual(out[2]["content"], "逐例推演：1→1\n\n先手工核对一下")
+        self.assertEqual(out[4]["content"], "推演 2→4\n\n改好了。")
+
+    def test_noclaim_never_leaves_an_empty_reply(self):
+        out = S.clean(HEAD + [{**DONE, "content": "我逐例推演过，均一致。"}], noclaim=True)
+        self.assertEqual(out[-1]["content"], "我逐例推演过，均一致。")
+
     def test_local_path_removed(self):
         text, _ = self.spans(HEAD + [call("read_file", path="x.py"), tool(f"错误：'{S.HERE}/results/x'"), DONE])
         self.assertNotIn(S.HERE, text)
