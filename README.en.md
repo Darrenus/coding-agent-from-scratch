@@ -829,7 +829,7 @@ v4-pro's Aider run stopped partway when the DeepSeek balance ran out (HTTP 402);
   been public for years and are likely in the models' training data. All four runs cost ¥48.6 together (paid from the
   DeepSeek balance; no free quota used).
 
-### Module 11: fine-tuning an open model on the harness's own trajectories — the score fell from 32 to 12
+### Module 11: fine-tuning an open model on the harness's own trajectories — 32 fell to 12, came back to 22 with reasoning kept, never above no training
 
 The idea: let deepseek-flash solve a separate set of exercises, keep only complete runs that pass the tests,
 train Qwen3.5-9B on them (QLoRA), then compare before and after on the 94 Polyglot exercises under the same Aider protocol.
@@ -879,14 +879,35 @@ Paired by exercise, 24 were lost and 4 gained (p < 0.001). First-try passes fell
   that failed the tests. One said it had traced 25 test cases, all consistent; the code still failed.
 - The training data explains both. Reasoning was 72% of the teacher's text, and I stripped it because the student is evaluated with thinking off.
   The teacher really had traced the cases there; the student saw only the conclusion, and 150 of 304 samples end with such a claim. Only 25 samples
-  show a fix after seeing errors, and the untrained 9B's habit of retrying, which recovered 21 exercises, was trained away. This explanation comes from reading traces and **has not been tested experimentally**.
+  show a fix after seeing errors, and the untrained 9B's habit of retrying, which recovered 21 exercises, was trained away. This explanation comes from reading traces; the second recipe tests it, below.
 - **Validation loss gave no warning**: it fell from 0.64 to 0.45 while the score collapsed. Loss measures resemblance to the teacher, not correctness.
 
 **A misloaded adapter is ruled out** (`kaggle/check_adapter.py`): recomputing the loss of the 27 validation samples in the evaluation's vLLM build gives 0.6150 before
 training, 0.4501 for epoch 1 and 0.4588 for epoch 3, against 0.6403, 0.4530 and 0.4713 logged in training.
 The order is the same and the gaps are 0.003 to 0.025; training used a 4-bit base and evaluation fp16, so they were never going to be identical.
 
-**Limitations**: 1 run per exercise and only one way of preparing the data. The conclusion is that this data recipe hurts the model, not that fine-tuning is useless.
+**Second recipe: keeping the teacher's reasoning gives 22/94, recovering half the loss but still below the untrained model.** To test the explanation above, two things changed
+(`python sft_data.py <tokenizer> think`): the teacher's reasoning goes into the reply text as is, and the 16 samples that fix a failed first try are repeated 3 times.
+300 training and 23 validation samples; epoch 2 had the lowest validation loss under the same rule (0.7291 / **0.7199** / 0.7261; the validation set differs from the
+first recipe's, so the two losses are not comparable). The evaluation setup is unchanged. The model writes long reasoning before acting and is much slower:
+78 exercises finished in 10.5 hours, and the other 16 were completed by resuming, without rerunning finished ones.
+
+| Qwen3.5-9B | Python 34 | Go 36 | C++ 24 | Total | First try | Recovered after seeing errors | Median tokens | Median steps |
+|---|---|---|---|---|---|---|---|---|
+| before | 13 | 14 | 5 | **32/94** | 11 | 21/83 | 276.0k | 25 |
+| recipe 1 (reasoning stripped) | 4 | 4 | 4 | **12/94** | 5 | 7/89 | 34.8k | 8 |
+| recipe 2 (reasoning kept) | 9 | 8 | 5 | **22/94** | 6 | 16/88 | 78.0k | 12 |
+
+- Against recipe 1: 7 lost, 17 gained (p = 0.06); recoveries after seeing errors went back from 7 to 16. Against the untrained model: 19 lost, 9 gained (p = 0.09).
+  Neither is significant alone, but they point the same way: keeping the reasoning helps, and still does not beat no training. The two changes were made together, so their effects cannot be separated.
+- **The empty claims of verification were not caused by stripping the reasoning**: 43% of recipe 2's closing messages make one, and 46% of those on failed exercises,
+  close to recipe 1's 54% and 55%. Both recipes copy the teacher's replies, and 47% of the teacher's final replies (141 of 300) contain such a claim; the student repeats it at that rate.
+  What the reasoning changes is whether the claim has any basis: by a rough regex count, the text before a claim traces at least 3 cases in 8% of recipe 1's claims (7/91) and 32% of recipe 2's (23/72).
+- So the explanation above was half right: stripping the reasoning did hurt, but the false claims come from the teacher's own wording. The teacher cannot run tests in this protocol either,
+  so its "verified" was only ever a mental trace, and filtering on whether the tests passed cannot remove that wording.
+
+**Limitations**: 1 run per exercise; two data recipes, with recipe 2's two changes not separated; the 14 samples with the longest reasoning exceeded 16k tokens and were dropped, so the hardest traces were never seen.
+The conclusion is that neither recipe lifted the 9B above no training, not that fine-tuning is useless.
 
 ### Module 12: rules the model reads, or hooks the harness enforces? — no difference on these two tasks
 
@@ -1002,7 +1023,7 @@ All three modules used only deepseek-flash, ¥8.4 in total (including pilots and
 - [x] Module 8 — Reflexion: three fixture generations all failed to push the baseline below 100%; not measurable (see above)
 - [x] Module 9 — sub-agents: isolation works but the total bill is negative; the model never uses it voluntarily
 - [x] Module 10 — switching models and self-calibration: switch effects keep their direction across 4 models while the size varies; the calibration rule leaves the default alone on known models and blocked one change that saved tokens but cost accuracy
-- [x] Module 11 — fine-tuning Qwen3.5-9B on the harness's own trajectories: 32/94 fell to 12/94. With the teacher's reasoning stripped, the student learned to claim verification, not to verify
+- [x] Module 11 — fine-tuning Qwen3.5-9B on the harness's own trajectories: 32/94 → 12/94 (reasoning stripped) / 22/94 (reasoning kept), never above no training; the student copied the teacher's claims of verification
 - [x] Module 12 — rules file and hooks: written rules are followed, no measurable difference between the two; compliance costs 142% more tokens
 - [x] Module 13 — on-demand skills: always the right one, never a wrong one, as accurate as all-in-prompt with 30% fewer tokens
 - [x] Module 14 — minimal MCP client: 40 extra tools leave accuracy unchanged and add 107% tokens
