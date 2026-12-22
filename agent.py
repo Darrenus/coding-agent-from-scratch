@@ -42,6 +42,9 @@ REQUIRE_SANDBOX = True       # 沙箱不可用时拒绝执行，而不是降级�
 READ_ONLY_TOOLS = {"read_file", "list_files", "grep"}
 SUB_AGENT_STEPS = 8
 MAX_DELEGATE_DEPTH = 1
+# ── 模块 15（按负载分派）── 每一步调用模型前问一次策略：可以改写 messages（压缩），也可以收窄这一步的工具（逼它委派）。
+# 签名：CONTEXT_POLICY(step, messages, tools, per_call) -> 这一步的工具列表（None = 不变）。只作用于主 agent。
+CONTEXT_POLICY = None
 HIDDEN_TESTS = None      # 工作区之外的测试目录；None 表示没有隐藏测试
 TEST_RUNNER = None       # 可替代 HIDDEN_TESTS：函数(工作区) -> 测试结果文本；Polyglot 等多语言题用
 DENY_READ = []           # bash 沙箱额外禁止读取的目录（比如评测集里放参考答案的地方）
@@ -747,8 +750,11 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
         }
 
     for step in range(1, max_steps + 1):
+        step_tools = tools
+        if CONTEXT_POLICY is not None and _depth == 0:
+            step_tools = CONTEXT_POLICY(step, messages, tools, per_call) or tools
         try:
-            message, usage = call_model(messages, tools)
+            message, usage = call_model(messages, step_tools)
         except ContextOverflow:
             # 小模型在 32k 上下文里反复读文件、反复改，可能把对话撑爆。这是 agent 自己的失败，
             # 不是评测出错：结束这次运行，让评测照常跑测试、记成绩（否则这一格永远补不上）。
@@ -793,6 +799,8 @@ def run_agent(task, max_steps=10, verbose=True, approve=None, repo_map=None, all
 
             if allowed_tools is not None and name not in {t["function"]["name"] for t in tools}:
                 tool_result = f"错误：子 agent 没有调用 {name} 的权限。"
+            elif step_tools is not tools and name not in {t["function"]["name"] for t in step_tools}:
+                tool_result = f"错误：这一步不能调用 {name}，请改用 {', '.join(t['function']['name'] for t in step_tools)}。"
             else:
                 tool_result = run_tool_with_hooks(name, arguments, approve, hook_blocks, trace)
 
