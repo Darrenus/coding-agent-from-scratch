@@ -32,6 +32,9 @@ CONFIG = {
     #   第二版数据（保留思考）用第 2 轮：0.7291 / 0.7199 / 0.7261，跑完改名为 polyglot-qwen3.5-9b-ft-think-aider.jsonl
     # 两版的验证集不同，损失不能互相比。名字不变，因为锁定的 agent 版本里只登记了这一个
     "lora": {"name": "qwen3.5-9b-ft", "path": "/kaggle/input/**/adapter-epoch2"},
+    # None = 跑全部题。给出每种语言抽几道时，用固定种子随机抽题重跑，结果写到 …-aider-rerun.jsonl：
+    #   {"python": 17, "go": 18, "cpp": 12, "seed": 20261223} 是训练前模型的重跑（lora 设为 None），量同一模型两次之间的波动
+    "sample": None,
     "deadline_hours": 10.5,
 }
 # ────────────────────────────────────────────────────────────
@@ -151,10 +154,37 @@ log("模型服务已就绪")
 model_name = CONFIG["lora"]["name"] if CONFIG["lora"] else CONFIG["served"]
 n = CONFIG["shards"]
 procs = []
+if CONFIG["sample"]:
+    # 6 个进程从同一个队列领题，谁空谁领：固定分片会让一份拖到最后，别的闲着
+    seed = CONFIG["sample"]["seed"]
+    counts = {k: v for k, v in CONFIG["sample"].items() if k != "seed"}
+    runner = f'''
+import os, random, sys
+import evaluate
+slot = sys.argv[1]
+rng = random.Random({seed})
+tasks = {{t.id: t for t in evaluate.polyglot_tasks({list(counts)}, "aider")}}
+picked = [i for lang, n in {counts}.items() for i in rng.sample(sorted(t for t in tasks if t.startswith(lang + "/")), n)]
+rng.shuffle(picked)
+path = evaluate._polyglot_path("{model_name}", "aider-rerun")
+os.makedirs("/tmp/claims", exist_ok=True)
+for i in picked:
+    try:
+        os.close(os.open("/tmp/claims/" + i.replace("/", "__"), os.O_CREAT | os.O_EXCL))   # 建得出文件才算领到
+    except FileExistsError:
+        continue
+    evaluate.run_grid("{model_name}", {{"default": {{}}}}, [("polyglot", tasks[i], ".")], 1, path, 20,
+                      protocol="aider", work_tag="rerun" + slot)
+'''
+    with open(f"{WORK}/agent-from-scratch/rerun.py", "w", encoding="utf-8") as f:
+        f.write(runner)
 for k in range(1, n + 1):
     cmd = (f"cd {WORK}/agent-from-scratch && python -W ignore -u evaluate.py polyglot {model_name} "
            f"{CONFIG['langs']} --aider --reps {CONFIG['reps']} --shard {k}/{n} "
            f"> results/polyglot-{model_name}-shard{k}.log 2>&1")
+    if CONFIG["sample"]:
+        cmd = (f"cd {WORK}/agent-from-scratch && python -W ignore -u rerun.py {k} "
+               f"> results/polyglot-{model_name}-rerun{k}.log 2>&1")
     # 各自一个进程组：到截止时间要连同 shell 下面的 python 一起停掉
     procs.append(subprocess.Popen(cmd, shell=True, env=ENV, start_new_session=True))
     log(f"第 {k}/{n} 份已开始")
@@ -166,6 +196,7 @@ while any(p.poll() is None for p in procs):
         log("到了截止时间，停下所有分片（已完成的格子都已写入结果文件）")
         break
     time.sleep(60)
-sh(f"cd {WORK}/agent-from-scratch && python -W ignore evaluate.py polyglot-report {model_name} aider", check=False)
+sh(f"cd {WORK}/agent-from-scratch && python -W ignore evaluate.py polyglot-report {model_name} "
+   f"{'aider-rerun' if CONFIG['sample'] else 'aider'}", check=False)
 sh("grep -E 'generation throughput' /tmp/vllm.log | tail -2", check=False)
 finish("完成")
