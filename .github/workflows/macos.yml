@@ -43,4 +43,4 @@ jobs:
 
       # 不调模型、不需要 API key
       - name: Run offline tests
-        run: python -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot test_sft_data test_extensions test_skills_experiment test_mcp -v
+        run: python -m unittest test_tools test_sandbox test_cart test_providers test_main10 test_calibrate test_polyglot test_sft_data test_extensions test_skills_experiment test_mcp test_load_experiment -v
