@@ -9,11 +9,11 @@ is hand-written, and every design decision has to come with a reason.
 
 ~1,900 lines of core code. Seven tools
 (`read_file` / `list_files` / `grep` / `edit_file` / `bash` / `delegate` / `run_tests`),
-247 tests. Three extensions are off by default: a rules file with hooks, on-demand skills, and an MCP client.
+272 tests. Three extensions are off by default: a rules file with hooks, on-demand skills, and an MCP client.
 
-> Modules 0–14 are complete. Every number below comes from raw data committed under
+> Modules 0–15 are complete. Every number below comes from raw data committed under
 > `results/` and can be re-derived. **Nothing is stated as a conclusion unless it was
-> measured** — including four modules whose findings turned out to be negative.
+> measured** — including five modules whose findings turned out to be negative.
 
 ## Running it
 
@@ -972,7 +972,49 @@ Every arm has the 3 tools the tasks need, plus 0, 10 or 40 that they don't, some
   (+7%, −27% to +50%), because tool definitions never change and hit the cache.
 - **Limitations**: the fake tools return fixed text and are clearly described. Real MCP servers are often vague, which may cause more wrong picks.
 
-All three modules used only deepseek-flash, ¥8.4 in total (including pilots and the 152 voided runs).
+Modules 12–14 used only deepseek-flash, ¥8.4 in total (including pilots and the 152 voided runs).
+
+### Module 15: delegating only when context fills up — no more correct answers, and a higher bill
+
+The model in [Decomposition Buys Integrity, Not Yield](https://arxiv.org/abs/2609.17464) says that delegating never adds findings to the final answer and
+only gets cheaper on very large tasks, while production agents delegate as an opening move, however full their context is. So I had the harness trigger
+delegation by the size of the main context (`load_experiment.py`), to see whether that beats delegating at the start.
+
+34 read-only questions about 8 real open-source repos, such as "list every class that inherits from `ABC`". The reference answers come from static AST analysis,
+6 to 31 items each, and no model does any grading. deepseek-flash ran each question 3 times and deepseek-v4-pro twice, 1,020 runs in total. Recall is the share of
+reference items found; the figure after "→" is the score once equivalent spellings are accepted. Cost is the mean per run, relative to no delegation:
+
+| Arm | flash recall | flash cost | v4-pro recall | v4-pro cost |
+|---|---|---|---|---|
+| no delegation | 97.6% → 98.0% | 1× | 96.6% → 97.5% | 1× |
+| same (A/A) | 98.2% → 98.7% | 1.23× | 93.6% → 94.5% | 0.99× |
+| delegate at the start | 98.5% → 99.0% | **2.56×** | 80.5% → 93.1% | **1.96×** |
+| delegate only, once past 9k tokens | 98.8% → 99.0% | 2.02× | 89.3% → 90.2% | 2.09× |
+| delegate only, once past 16k tokens | 98.9% → 99.0% | 1.29× | 95.1% → 97.5% | 1.25× |
+| drop old tool output past 9k tokens | **64.7%** → 64.7% | 2.05× | **51.1%** → 51.1% | 2.18× |
+
+- **Delegating brought no visible gain in recall.** On flash, the three delegation arms are only about 1 point above no delegation. That is close to the A/A gap (0.7),
+  and all of it comes from one ambiguous question. On v4-pro, no arm is higher.
+- **Waiting until 16k is cheaper than delegating at the start, but not delegating is cheaper still.** Triggering at 9k saves little, and on v4-pro it costs slightly more. The 16k arm is the cheapest of the delegation arms, yet v4-pro still pays 25% more than without delegation (95% interval +10% to +40%).
+  flash pays 29% more (+9% to +49%), but its A/A arm is off by 23% too (pulled up by one runaway run of 7.17M tokens), so that number is not reliable.
+- **Fewer tokens did not mean less money.** v4-pro's 16k arm used 19% fewer total tokens and still cost more: the cache hit rate on input fell from 89% to 77%, and uncached input is far more expensive.
+- **Looking only at context-heavy questions does not change the result.** On questions whose median peak context without delegation reached 16k (8 for flash, 18 for v4-pro), the 16k arm's
+  recall was no higher and its cost was 1.59× and 1.36×.
+- **Simply dropping old output did worst.** Nearly all the loss comes from runs that used up their 30 steps without answering: 35/102 on flash and 31/68 on v4-pro, against 2 in all other arms combined.
+- **The model still rarely delegates by choice**: across 340 runs in the two load-triggered arms, only 8 delegated before the trigger, consistent with module 9.
+
+**The grading was changed once, after seeing the results.** The model often writes `BarColumn` as `rich.progress.BarColumn`, or a nested function as `outer.<locals>.inner`. The content is right but the
+spelling differs, so an exact match marks it wrong. This explains most of v4-pro's low score when delegating at the start, so both scores are shown, and every changed spelling is listed in `results/load-fixed-*.jsonl`.
+All of the remaining gap in the delegation arms comes from 3 decorator questions (`@setter`, `@command`) that are ambiguous: they don't say whether `@x.setter` counts. Without all 5 decorator questions, v4-pro scores 98.9% with
+no delegation and in all three delegation arms.
+
+**Limitations**:
+- No delegation already gets about 98%, which leaves almost no room to improve, so this cannot tell whether delegating can raise recall.
+- The questions are too small: at most 31 items each, while the paper estimates delegation becomes cheaper at 403. This neither refutes that estimate nor reaches the turning point.
+- The thresholds did not follow the pilot rule, which gives 12k and 13k. The main experiment used 9k and 16k, set by hand before it started.
+- Only two models from one provider, and only read-only questions; parallel delegation was not tested.
+
+Cost: $20.21, including the pilot. To recompute the table: `python3 load_experiment.py report <model>`; offline tests: `python3 -m unittest test_load_experiment`.
 
 ## Problems hit and fixed
 
@@ -1027,3 +1069,4 @@ All three modules used only deepseek-flash, ¥8.4 in total (including pilots and
 - [x] Module 12 — rules file and hooks: written rules are followed, no measurable difference between the two; compliance costs 142% more tokens
 - [x] Module 13 — on-demand skills: always the right one, never a wrong one, as accurate as all-in-prompt with 30% fewer tokens
 - [x] Module 14 — minimal MCP client: 40 extra tools leave accuracy unchanged and add 107% tokens
+- [x] Module 15 — load-triggered delegation: waiting until 16k tokens is cheaper than delegating at the start, but finds no more answers and costs more than not delegating; dropping old output did worst
