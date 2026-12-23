@@ -168,12 +168,37 @@ def normalize(item):
     return item
 
 
-def score(task, answer_text):
+def fix_format(item, gt):
+    """只修写法，不放宽内容：同一个定义的两种等价写法换成标准答案的写法，换完对得上才算。
+
+    - 模块前缀：rich/progress.py::rich.progress.BarColumn → rich/progress.py::BarColumn
+    - Python 的 __qualname__ 写法：a.py::outer.<locals>.inner → a.py::outer.inner
+    返回 (条目, 修了哪几种)；对不上标准答案的原样返回。"""
+    if item in gt or "::" not in item:
+        return item, ()
+    path, name = item.split("::", 1)
+    kinds = []
+    module = re.sub(r"\.py$", "", re.sub(r"^(src|lib)/", "", path)).replace("/", ".")
+    module = re.sub(r"\.__init__$", "", module)
+    if name.startswith(module + "."):
+        name = name[len(module) + 1:]
+        kinds.append("模块前缀")
+    if ".<locals>." in name:
+        name = name.replace(".<locals>.", ".")
+        kinds.append("<locals>")
+    fixed = f"{path}::{name}"
+    return (fixed, tuple(kinds)) if fixed in gt else (item, ())
+
+
+def score(task, answer_text, fixed=False):
+    """fixed=False 是主实验落盘用的原始判分（逐字对比），保持不变；fixed=True 先过 fix_format。"""
     items = parse_answer(answer_text)
     gt = {normalize(x) for x in task["gt"]}
     if items is None:
         return {"parsed": False, "n_answer": 0, "hits": 0, "recall": 0.0, "precision": None, "exact": False}
     got = {normalize(x) for x in items}
+    if fixed:
+        got = {fix_format(x, gt)[0] for x in got}
     hits = len(got & gt)
     return {"parsed": True, "n_answer": len(got), "hits": hits, "recall": hits / len(gt),
             "precision": hits / len(got) if got else None, "exact": got == gt,
@@ -324,8 +349,47 @@ def pilot(model):
 
 # ── 汇总 ──────────────────────────────────────────────────
 
+def _saved_answer(row):
+    """从留下的完整轨迹里取最终答案；没答完的格子返回 None。轨迹不在就抛 OSError。"""
+    path = row.get("trace") or ""
+    if not os.path.exists(path):
+        path = os.path.join(RESULTS, "traces", "load", row["model"], os.path.basename(path))
+    if not row["finished"]:
+        return None
+    with open(path) as f:
+        return json.load(f)["messages"][-1].get("content")
+
+
+def add_fixed_scores(rows, tasks):
+    """给每行加 recall_fix / precision_fix / exact_fix（只在内存里，不改结果文件）。返回核对信息。"""
+    info = {"changed": {}, "kinds": {}, "no_trace": 0, "mismatch": 0}
+    for r in rows:
+        for m in ("recall", "precision", "exact"):
+            r[m + "_fix"] = r[m]
+        try:
+            text = _saved_answer(r)
+        except (OSError, ValueError):
+            info["no_trace"] += 1
+            continue
+        task = tasks[r["task"]]
+        raw = score(task, text)
+        if abs(raw["recall"] - r["recall"]) > 1e-9 or raw["exact"] != r["exact"]:
+            info["mismatch"] += 1        # 轨迹和落盘的分对不上：不敢修，沿用原始分
+            continue
+        new = score(task, text, fixed=True)
+        for m in ("recall", "precision", "exact"):
+            r[m + "_fix"] = new[m]
+        if (new["recall"], new["precision"]) != (raw["recall"], raw["precision"]):
+            info["changed"][r["arm"]] = info["changed"].get(r["arm"], 0) + 1
+            gt = {normalize(x) for x in task["gt"]}
+            for k in {k for x in parse_answer(text) for k in fix_format(normalize(x), gt)[1]}:
+                info["kinds"][k] = info["kinds"].get(k, 0) + 1
+    return info
+
+
 def report(model, base="flat", n_boot=2000, seed=0):
     rows = _load(_results_path(model))
+    info = add_fixed_scores(rows, {t["id"]: t for t in load_tasks()})
     by_arm = {}
     for r in rows:
         by_arm.setdefault(r["arm"], []).append(r)
@@ -365,6 +429,25 @@ def report(model, base="flat", n_boot=2000, seed=0):
             for m in ("recall", "precision", "total_prompt", "cny"):
                 point, (lo, hi) = paired_diff(arm, m)
                 print(f"  {arm:<10} {m:<13} {point:+.4f}  [{lo:+.4f}, {hi:+.4f}]")
+
+    print("\n判分对照：原始（逐字对比）｜修正写法后（事后分析，见 fix_format）")
+    print("arm".ljust(11) + "".join(h.rjust(13) for h in ("recall", "recall_fix", "precision", "prec_fix", "exact", "exact_fix", "rows_changed")))
+    for arm in ARMS:
+        if arm in by_arm:
+            print(arm.ljust(11) + "".join(f"{mean(r[m] for r in by_arm[arm]):13.3f}" for m in
+                                          ("recall", "recall_fix", "precision", "precision_fix", "exact", "exact_fix"))
+                  + f"{info['changed'].get(arm, 0):13d}")
+    print(f"修到的写法（按行计）：{info['kinds'] or '无'}；缺轨迹 {info['no_trace']} 行、和落盘分对不上 {info['mismatch']} 行（都沿用原始分）")
+    print(f"\n相对 {base} 的逐题配对差，原始｜修正后：")
+    for arm in ARMS:
+        if arm in by_arm and arm != base:
+            for m in ("recall", "precision"):
+                cells = []
+                for key in (m, m + "_fix"):
+                    rng.seed(seed)           # 两列用同一批重抽，差别只来自判分
+                    point, (lo, hi) = paired_diff(arm, key)
+                    cells.append(f"{point:+.4f} [{lo:+.4f}, {hi:+.4f}]")
+                print(f"  {arm:<10} {m:<10} {cells[0]}  ｜  {cells[1]}")
 
 
 if __name__ == "__main__":

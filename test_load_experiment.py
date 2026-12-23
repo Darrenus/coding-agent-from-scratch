@@ -86,6 +86,40 @@ class TestScoring(unittest.TestCase):
         self.assertEqual(s["recall"], 0.0)
 
 
+class TestFixedScoring(unittest.TestCase):
+    TASK = {"id": "t", "gt": ["src/pkg/a.py::A.run", "src/pkg/a.py::outer.inner", "src/pkg/__init__.py::B"]}
+
+    def fixed(self, *items):
+        return le.score(self.TASK, json.dumps(list(items)), fixed=True)
+
+    def test_equivalent_spellings_count_only_when_fixed(self):
+        items = ["src/pkg/a.py::pkg.a.A.run", "src/pkg/a.py::outer.<locals>.inner", "src/pkg/__init__.py::pkg.B"]
+        self.assertEqual(le.score(self.TASK, json.dumps(items))["hits"], 0)      # 默认判分不变
+        self.assertTrue(self.fixed(*items)["exact"])
+
+    def test_wrong_answers_stay_wrong(self):
+        s = self.fixed("src/pkg/b.py::pkg.b.A.run", "src/pkg/a.py::other.A.run", "src/pkg/a.py::pkg.a.Z", "a.py::A.run")
+        self.assertEqual((s["hits"], s["n_answer"]), (0, 4))
+
+    def test_two_spellings_of_one_item_count_once(self):
+        s = self.fixed("src/pkg/a.py::A.run", "src/pkg/a.py::pkg.a.A.run")
+        self.assertEqual((s["hits"], s["n_answer"], s["precision"]), (1, 1, 1.0))
+
+    def test_rows_are_rescored_from_traces(self):
+        text = json.dumps(["src/pkg/a.py::pkg.a.A.run"])
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "x.json")
+            with open(path, "w") as f:
+                json.dump({"messages": [{"role": "assistant", "content": text}]}, f)
+            base = {"task": "t", "arm": "flat", "model": "m", "finished": True, "trace": path, **le.score(self.TASK, text)}
+            rows = [dict(base), dict(base, trace=os.path.join(d, "gone.json")), dict(base, recall=1.0)]
+            info = le.add_fixed_scores(rows, {"t": self.TASK})
+        self.assertAlmostEqual(rows[0]["recall_fix"], 1 / 3)
+        self.assertEqual(rows[0]["recall"], 0.0)
+        self.assertEqual((rows[1]["recall_fix"], rows[2]["recall_fix"]), (0.0, 1.0))   # 缺轨迹、对不上：沿用原始分
+        self.assertEqual((info["no_trace"], info["mismatch"], info["changed"]), (1, 1, {"flat": 1}))
+
+
 class TestCompact(unittest.TestCase):
     def test_keeps_recent_and_is_idempotent(self):
         msgs = [{"role": "system", "content": "s"}] + [{"role": "tool", "content": "x" * 50, "tool_call_id": str(i)} for i in range(6)]
