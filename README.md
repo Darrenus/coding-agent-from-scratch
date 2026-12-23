@@ -827,7 +827,7 @@ Hook（每次工具调用前后、收尾前由 harness 跑一个脚本，模型�
 
 ### 模块 15：上下文满了才分派——没有多答对，花费更高
 
-[Decomposition Buys Integrity, Not Yield](https://arxiv.org/abs/2609.17464) 的模型说：分派不会让最终答案多出内容，只有任务很大时才更省；
+[Decomposition Buys Integrity, Not Yield](https://arxiv.org/abs/2609.17464)（Rong He，2026）的模型说：分派不会让最终答案多出内容，只有任务很大时才更省；
 而生产里的 agent 是开局就派，和上下文满不满无关。所以我让 harness 按主上下文的大小触发分派（`load_experiment.py`），看能不能比开局就派划算。
 
 34 道只读调查题，来自 8 个真实开源仓库，比如「列出所有继承 `ABC` 的类」。标准答案由 AST 静态分析算出，每题 6 到 31 条，判分不用模型。

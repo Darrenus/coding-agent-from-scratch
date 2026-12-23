@@ -976,7 +976,7 @@ Modules 12–14 used only deepseek-flash, ¥8.4 in total (including pilots and t
 
 ### Module 15: delegating only when context fills up — no more correct answers, and a higher bill
 
-The model in [Decomposition Buys Integrity, Not Yield](https://arxiv.org/abs/2609.17464) says that delegating never adds findings to the final answer and
+The model in [Decomposition Buys Integrity, Not Yield](https://arxiv.org/abs/2609.17464) (Rong He, 2026) says that delegating never adds findings to the final answer and
 only gets cheaper on very large tasks, while production agents delegate as an opening move, however full their context is. So I had the harness trigger
 delegation by the size of the main context (`load_experiment.py`), to see whether that beats delegating at the start.
 
