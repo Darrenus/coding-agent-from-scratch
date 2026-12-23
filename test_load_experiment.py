@@ -111,13 +111,33 @@ class TestFixedScoring(unittest.TestCase):
             path = os.path.join(d, "x.json")
             with open(path, "w") as f:
                 json.dump({"messages": [{"role": "assistant", "content": text}]}, f)
-            base = {"task": "t", "arm": "flat", "model": "m", "finished": True, "trace": path, **le.score(self.TASK, text)}
+            base = {"task": "t", "arm": "flat", "model": "m", "finished": True, "rep": 0, "at": "now",
+                    "trace": path, **le.score(self.TASK, text)}
             rows = [dict(base), dict(base, trace=os.path.join(d, "gone.json")), dict(base, recall=1.0)]
             info = le.add_fixed_scores(rows, {"t": self.TASK})
         self.assertAlmostEqual(rows[0]["recall_fix"], 1 / 3)
         self.assertEqual(rows[0]["recall"], 0.0)
         self.assertEqual((rows[1]["recall_fix"], rows[2]["recall_fix"]), (0.0, 1.0))   # 缺轨迹、对不上：沿用原始分
         self.assertEqual((info["no_trace"], info["mismatch"], info["changed"]), (1, 1, {"flat": 1}))
+
+    def test_saved_file_replaces_missing_traces(self):
+        text = json.dumps(["src/pkg/a.py::pkg.a.A.run"])
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(le, "RESULTS", d), \
+                mock.patch.object(le, "load_tasks", lambda: [self.TASK]), mock.patch.dict(os.environ):
+            os.environ.pop("AGENT_TRACE_DIR", None)
+            row = {"task": "t", "arm": "flat", "model": "m", "finished": True, "rep": 0, "at": "now", **le.score(self.TASK, text)}
+            le._save_trace(row, {"messages": [{"role": "assistant", "content": text}], "trace": []})
+            self.assertFalse(os.path.isabs(row["trace"]))
+            with open(le._results_path("m"), "w") as f:
+                f.write(json.dumps(row) + "\n")
+            with mock.patch("builtins.print"):
+                le.save_fixed("m")
+            os.remove(os.path.join(d, "traces", row["trace"]))
+            rows = [dict(row), dict(row, at="later")]            # 第二行是重跑的，小文件里没有
+            info = le.add_fixed_scores(rows, {"t": self.TASK})
+        self.assertAlmostEqual(rows[0]["recall_fix"], 1 / 3)
+        self.assertEqual(rows[1]["recall_fix"], 0.0)
+        self.assertEqual((info["from_file"], info["no_trace"], info["kinds"]), (1, 1, {"模块前缀": 1}))
 
 
 class TestCompact(unittest.TestCase):

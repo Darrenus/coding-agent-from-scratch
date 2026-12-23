@@ -19,7 +19,8 @@ yield = 答对的条目数（召回），integrity = 精确率，另记完成率
   python3 load_experiment.py prepare                       # 克隆题目用到的仓库并检出固定 commit（不花钱）
   python3 load_experiment.py pilot deepseek-flash          # 4 道试跑题 × flat，定两个门槛
   python3 load_experiment.py run deepseek-flash [reps]     # 主实验，可中断续跑
-  python3 load_experiment.py report deepseek-flash         # 汇总表 + 自助法区间
+  python3 load_experiment.py fix deepseek-flash            # 从本地轨迹算修正分，存成 results/load-fixed-*.jsonl
+  python3 load_experiment.py report deepseek-flash         # 汇总表 + 自助法区间（没有轨迹时修正分读上面的小文件）
 """
 import json
 import os
@@ -331,7 +332,7 @@ def _save_trace(row, out):
     name = f"{row['task'].replace(':', '_').replace('*', 'all')}__{row['arm']}__{row['rep']}.json"
     with open(os.path.join(d, name), "w") as f:
         json.dump({"row": row, "messages": out["messages"], "trace": out["trace"]}, f, ensure_ascii=False)
-    row["trace"] = os.path.join(d, name)
+    row["trace"] = os.path.relpath(os.path.join(d, name), trace_dir)     # 只存相对路径：结果文件要公开
 
 
 def pilot(model):
@@ -351,38 +352,71 @@ def pilot(model):
 
 def _saved_answer(row):
     """从留下的完整轨迹里取最终答案；没答完的格子返回 None。轨迹不在就抛 OSError。"""
-    path = row.get("trace") or ""
-    if not os.path.exists(path):
-        path = os.path.join(RESULTS, "traces", "load", row["model"], os.path.basename(path))
     if not row["finished"]:
         return None
-    with open(path) as f:
+    trace_dir = os.environ.get("AGENT_TRACE_DIR") or os.path.join(RESULTS, "traces")
+    with open(os.path.join(trace_dir, row["trace"])) as f:
         return json.load(f)["messages"][-1].get("content")
 
 
+def _row_key(row):
+    return row["task"], row["arm"], row["rep"], row["at"]
+
+
+def fixed_score(row, task):
+    """从轨迹重算一行的修正分。轨迹不在抛 OSError；轨迹和落盘的原始分对不上抛 ValueError。"""
+    text = _saved_answer(row)
+    raw = score(task, text)
+    if abs(raw["recall"] - row["recall"]) > 1e-9 or raw["exact"] != row["exact"]:
+        raise ValueError(f"轨迹和落盘分对不上：{_row_key(row)}")
+    new = score(task, text, fixed=True)
+    gt = {normalize(x) for x in task["gt"]}
+    renamed, kinds = {}, set()
+    for x in sorted({normalize(x) for x in parse_answer(text) or []}):
+        y, ks = fix_format(x, gt)
+        if ks:
+            renamed[x] = y
+            kinds.update(ks)
+    return {"task": row["task"], "arm": row["arm"], "rep": row["rep"], "at": row["at"],
+            "recall_fix": new["recall"], "precision_fix": new["precision"], "exact_fix": new["exact"],
+            "renamed": renamed, "kinds": sorted(kinds)}
+
+
+def save_fixed(model):
+    """把修正分存成小文件：每行对应主实验的一行，renamed 记下改了哪些写法，不用公开完整轨迹也能核对。
+    有一行算不出来就整个不写，免得留下残缺的文件。"""
+    tasks = {t["id"]: t for t in load_tasks()}
+    out = [fixed_score(r, tasks[r["task"]]) for r in _load(_results_path(model))]
+    path = _results_path(model, "fixed")
+    with open(path, "w") as f:
+        f.writelines(json.dumps(x, ensure_ascii=False) + "\n" for x in out)
+    print(f"{path}：{len(out)} 行，其中 {sum(bool(x['renamed']) for x in out)} 行修了写法")
+
+
 def add_fixed_scores(rows, tasks):
-    """给每行加 recall_fix / precision_fix / exact_fix（只在内存里，不改结果文件）。返回核对信息。"""
-    info = {"changed": {}, "kinds": {}, "no_trace": 0, "mismatch": 0}
+    """给每行加 recall_fix / precision_fix / exact_fix（只在内存里，不改结果文件）。返回核对信息。
+    有轨迹就从轨迹重算；没有轨迹（比如刚克隆的仓库）就读 save_fixed 存的小文件。"""
+    info = {"changed": {}, "kinds": {}, "from_file": 0, "no_trace": 0, "mismatch": 0}
+    saved = {_row_key(x): x for m in {r["model"] for r in rows} for x in _load(_results_path(m, "fixed"))}
     for r in rows:
         for m in ("recall", "precision", "exact"):
             r[m + "_fix"] = r[m]
         try:
-            text = _saved_answer(r)
-        except (OSError, ValueError):
-            info["no_trace"] += 1
+            new = fixed_score(r, tasks[r["task"]])
+        except ValueError:
+            info["mismatch"] += 1        # 不敢修，沿用原始分
             continue
-        task = tasks[r["task"]]
-        raw = score(task, text)
-        if abs(raw["recall"] - r["recall"]) > 1e-9 or raw["exact"] != r["exact"]:
-            info["mismatch"] += 1        # 轨迹和落盘的分对不上：不敢修，沿用原始分
-            continue
-        new = score(task, text, fixed=True)
+        except OSError:
+            new = saved.get(_row_key(r))
+            if new is None:
+                info["no_trace"] += 1
+                continue
+            info["from_file"] += 1
         for m in ("recall", "precision", "exact"):
-            r[m + "_fix"] = new[m]
-        if (new["recall"], new["precision"]) != (raw["recall"], raw["precision"]):
+            r[m + "_fix"] = new[m + "_fix"]
+        if (r["recall_fix"], r["precision_fix"]) != (r["recall"], r["precision"]):
             info["changed"][r["arm"]] = info["changed"].get(r["arm"], 0) + 1
-            gt = {normalize(x) for x in task["gt"]}
-            for k in {k for x in parse_answer(text) for k in fix_format(normalize(x), gt)[1]}:
+            for k in new["kinds"]:
                 info["kinds"][k] = info["kinds"].get(k, 0) + 1
     return info
 
@@ -437,7 +471,7 @@ def report(model, base="flat", n_boot=2000, seed=0):
             print(arm.ljust(11) + "".join(f"{mean(r[m] for r in by_arm[arm]):13.3f}" for m in
                                           ("recall", "recall_fix", "precision", "precision_fix", "exact", "exact_fix"))
                   + f"{info['changed'].get(arm, 0):13d}")
-    print(f"修到的写法（按行计）：{info['kinds'] or '无'}；缺轨迹 {info['no_trace']} 行、和落盘分对不上 {info['mismatch']} 行（都沿用原始分）")
+    print(f"修到的写法（按行计）：{info['kinds'] or '无'}；读小文件 {info['from_file']} 行、缺轨迹 {info['no_trace']} 行、和落盘分对不上 {info['mismatch']} 行（都沿用原始分）")
     print(f"\n相对 {base} 的逐题配对差，原始｜修正后：")
     for arm in ARMS:
         if arm in by_arm and arm != base:
@@ -462,6 +496,8 @@ if __name__ == "__main__":
         tau_lo = int(os.environ["TAU_LO"]) if os.environ.get("TAU_LO") else None
         tau_hi = int(os.environ["TAU_HI"]) if os.environ.get("TAU_HI") else None
         run_grid(model, list(ARMS), load_tasks(), reps, _results_path(model), tau_lo=tau_lo, tau_hi=tau_hi)
+    elif cmd == "fix":
+        save_fixed(sys.argv[2])
     elif cmd == "report":
         report(sys.argv[2])
     else:

@@ -17,6 +17,8 @@
 | `rules-*.jsonl` | `rules_experiment.py` | 模块 12：`violations` 是违反了哪些规矩，`hook_blocks` 是被拦次数 |
 | `skills-*.jsonl` | `skills_experiment.py` | 模块 13 |
 | `mcp-*.jsonl` | `mcp_experiment.py` | 模块 14；`-pilot` 是改指标之前的试跑，不计入结论 |
+| `load-main-*.jsonl`、`load-pilot-*.jsonl` | `load_experiment.py` | 模块 15：每行一次运行，分数是原始判分；`-pilot` 只用来定门槛，不计入结论 |
+| `load-fixed-*.jsonl` | `load_experiment.py fix` | 模块 15 的修正分（事后分析）：和 `load-main-*` 逐行对应，`renamed` 列出改了哪些写法 |
 | `void/` | — | 作废的数据和原因 |
 
 README 里引用的每个数字都能从这些文件重新算出来。
